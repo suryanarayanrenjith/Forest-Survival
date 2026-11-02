@@ -3,36 +3,49 @@ import path from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 
-// ── WebAssembly bakery (wasm/assembly → src/wasm/bakery.wasm) ───────────────
+// ── WebAssembly bakery (wasm/assembly → src/wasm/bakery*.wasm) ──────────────
 // The texture/audio bake kernels are AssemblyScript, compiled as PART OF the
 // Vite build — so Vercel (Node-only image) builds them from source, nothing
-// binary is committed, and the file is gitignored:
-//   • `vite build` (npm run build): ALWAYS compiles a fresh module first.
-//   • `vite` (npm run dev): compiles first if the module is missing or older
+// binary is committed, and the files are gitignored:
+//   • `vite build` (npm run build): ALWAYS compiles fresh modules first.
+//   • `vite` (npm run dev): compiles first if a module is missing or older
 //     than its sources, then recompiles + reloads whenever a source changes.
-// Vite then fingerprints it into dist/assets like any other asset.
+// Vite then fingerprints them into dist/assets like any other asset.
+//
+// UNIVERSAL: two modules from the same source. The SIMD build is the fast
+// path; the MVP build turns EVERY post-1.0 feature off (no SIMD, bulk memory,
+// sign-extension, saturating float→int or mutable-global imports), so it runs
+// on any engine that has WebAssembly at all — old iOS Safari, Android
+// WebViews, embedded browsers. bakeryCore.ts feature-detects and picks one.
 const BAKERY_SRC_DIR = 'wasm/assembly'
 const BAKERY_ENTRY = `${BAKERY_SRC_DIR}/bakery.ts`
-const BAKERY_OUT = 'src/wasm/bakery.wasm'
+const BAKERY_BUILDS = [
+  { out: 'src/wasm/bakery.wasm', flags: ['--enable', 'simd'] },
+  { out: 'src/wasm/bakery-mvp.wasm', flags: ['--disable', 'mutable-globals,sign-extension,nontrapping-f2i,bulk-memory'] },
+] as const
 
 async function compileBakery(root: string): Promise<void> {
   const { default: asc } = await import('assemblyscript/asc')
-  const stdout = asc.createMemoryStream()
-  const stderr = asc.createMemoryStream()
-  const { error } = await asc.main([
-    BAKERY_ENTRY, '-o', BAKERY_OUT, '--baseDir', root,
-    '-O3', '--runtime', 'stub', '--noAssert', '--enable', 'simd',
-  ], { stdout, stderr })
-  if (error) throw new Error(`[bakery] AssemblyScript build failed:\n${stderr.toString() || error.message}`)
+  for (const b of BAKERY_BUILDS) {
+    const stdout = asc.createMemoryStream()
+    const stderr = asc.createMemoryStream()
+    const { error } = await asc.main([
+      BAKERY_ENTRY, '-o', b.out, '--baseDir', root,
+      '-O3', '--runtime', 'stub', '--noAssert', ...b.flags,
+    ], { stdout, stderr })
+    if (error) throw new Error(`[bakery] AssemblyScript build failed (${b.out}):\n${stderr.toString() || error.message}`)
+  }
 }
 
-/** True when the compiled module is missing or older than any kernel source. */
+/** True when a compiled module is missing or older than any kernel source. */
 function bakeryStale(root: string): boolean {
-  const out = path.join(root, BAKERY_OUT)
-  if (!fs.existsSync(out)) return true
-  const built = fs.statSync(out).mtimeMs
   const dir = path.join(root, BAKERY_SRC_DIR)
-  return fs.readdirSync(dir).some((f) => f.endsWith('.ts') && fs.statSync(path.join(dir, f)).mtimeMs > built)
+  return BAKERY_BUILDS.some(({ out }) => {
+    const file = path.join(root, out)
+    if (!fs.existsSync(file)) return true
+    const built = fs.statSync(file).mtimeMs
+    return fs.readdirSync(dir).some((f) => f.endsWith('.ts') && fs.statSync(path.join(dir, f)).mtimeMs > built)
+  })
 }
 
 function bakeryWasm(): Plugin {
@@ -50,13 +63,16 @@ function bakeryWasm(): Plugin {
     },
     configureServer(server) {
       const srcDir = path.join(root, BAKERY_SRC_DIR)
-      const outFile = path.join(root, BAKERY_OUT)
+      const outFiles = BAKERY_BUILDS.map(({ out }) => path.join(root, out))
       server.watcher.add(srcDir)
       const rebuild = (file: string) => {
         const f = path.resolve(file)
         const isSource = !path.relative(srcDir, f).startsWith('..') && f.endsWith('.ts')
-        if (!isSource && f !== outFile) return
-        if (f === outFile && fs.existsSync(outFile)) return
+        const isOutput = outFiles.includes(f)
+        if (!isSource && !isOutput) return
+        // An output only matters when it was DELETED (rebuild it); its own
+        // writes come from us.
+        if (isOutput && fs.existsSync(f)) return
         compileBakery(root).then(
           () => server.ws.send({ type: 'full-reload' }),
           (err: Error) => server.config.logger.error(err.message),

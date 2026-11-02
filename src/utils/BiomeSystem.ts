@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { BAKED_NOISE_GLSL, getNoiseGradientTexture, getNoiseTexture } from './NoiseTextures';
+import { injectWeatherCoat, coatKey } from './WeatherCoat';
 import type { TerrainObject } from '../types/game';
 
 export type BiomeType = 'forest' | 'volcanic' | 'tundra' | 'desert' | 'swamp' | 'military' | 'ruins' | 'twilight';
@@ -428,6 +429,10 @@ export class BiomeSystem {
         );
       }
       shader.fragmentShader = fragHead + frag;
+      // The weather coat on bark and stone (Medium+): rain beads + running
+      // streaks (the soak darkening / gloss is already uPropWet's job above,
+      // so the rain film is off), or dust / snow caps / ash / spores / wisps.
+      if (detail) injectWeatherCoat(shader, { space: 'world', film: false });
     };
     // Distinct baked constants ⇒ distinct generated GLSL from one shared
     // closure source — key the program cache on the actual config (NOT the
@@ -437,7 +442,7 @@ export class BiomeSystem {
       `|w${wind ? [wind.amp, wind.y0, wind.y1, wind.speed, wind.bob ?? 0].join(',') : '-'}` +
       `|p${pulse ? [pulse.speed, pulse.depth].join(',') : '-'}` +
       `|f${foliage ? [foliage.y0, foliage.y1, foliage.translucency].join(',') : '-'}`;
-    mat.customProgramCacheKey = () => progKey;
+    mat.customProgramCacheKey = () => progKey + (detail ? coatKey() : '');
   }
 
   /**

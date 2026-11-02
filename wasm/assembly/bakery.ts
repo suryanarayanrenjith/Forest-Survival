@@ -2,9 +2,15 @@
  * BAKERY — WebAssembly kernels for the game's load-time procedural generation.
  * ===========================================================================
  *
- * AssemblyScript, compiled by `npm run build:wasm` (runs before every `dev` /
- * `build`, so Vercel compiles it from source with the rest of the app) into
- * src/wasm/bakery.wasm. The JS side lives in src/wasm/bakery.ts.
+ * AssemblyScript, compiled by the Vite plugin in vite.config.ts (every
+ * `build`, and in dev whenever a source changes — so Vercel compiles it from
+ * source with the rest of the app) into TWO modules from this one file:
+ *   • src/wasm/bakery.wasm      — with SIMD (the Sobel runs two texels a lane)
+ *   • src/wasm/bakery-mvp.wasm  — pure WebAssembly 1.0 (every post-MVP feature
+ *     off), for engines without SIMD: older iOS / Android WebViews etc.
+ * `ASC_FEATURE_SIMD` picks the Sobel path at compile time; everything else is
+ * shared. The JS side (src/wasm/bakeryCore.ts) loads whichever the browser
+ * validates, and falls back to plain JS when neither will run.
  *
  * Every kernel is a PORT of an existing JS function and must stay
  * byte-identical to it at scale 1 — the JS versions remain the fallback (and
@@ -181,15 +187,24 @@ export function sobelNormal(src: usize, dst: usize, s: i32, strength: f64): void
     for (let v = 0; v < 256; v++) store<f64>(INV255 + (<usize>v << 3), <f64>v / 255.0);
     inv255Ready = true;
   }
-  if (s & 1) {
-    sobelNormalScalar(src, dst, s, strength);
-    return;
+  // The SIMD kernel exists only in the SIMD build (a constant branch: the
+  // MVP build never even compiles sobelNormalSimd or its v128 helpers).
+  if (ASC_FEATURE_SIMD) {
+    if (!(s & 1)) {
+      sobelNormalSimd(src, dst, s, strength);
+      return;
+    }
   }
+  sobelNormalScalar(src, dst, s, strength);
+}
+
+function sobelNormalSimd(src: usize, dst: usize, s: i32, strength: f64): void {
   const one = f64x2.splat(1.0);
   const two = f64x2.splat(2.0);
   const half = f64x2.splat(0.5);
   const k255 = f64x2.splat(255.0);
   const negStrength = f64x2.splat(-strength);
+  const posStrength = f64x2.splat(strength);
   for (let y = 0; y < s; y++) {
     const ym = y == 0 ? s - 1 : y - 1;
     const yp = y == s - 1 ? 0 : y + 1;
@@ -216,9 +231,10 @@ export function sobelNormal(src: usize, dst: usize, s: i32, strength: f64): void
       const dy = f64x2.sub(
         f64x2.add(f64x2.add(LB, f64x2.mul(two, CB)), RB),
         f64x2.add(f64x2.add(LT, f64x2.mul(two, CT)), RT));
-      // nx = -dx * strength (sign-symmetric, so (-strength) * dx is identical)
+      // nx = -dx * strength (sign-symmetric, so (-strength) * dx is identical);
+      // ny = +dy * strength — canvas y runs down, texture v up (see the JS).
       let nx = f64x2.mul(dx, negStrength);
-      let ny = f64x2.mul(dy, negStrength);
+      let ny = f64x2.mul(dy, posStrength);
       // ── V8 Math.hypot(nx, ny, 1) ──
       const ax = f64x2.abs(nx), ay = f64x2.abs(ny);
       const max = f64x2.max(f64x2.max(one, ax), ay);
@@ -243,7 +259,7 @@ export function sobelNormal(src: usize, dst: usize, s: i32, strength: f64): void
   }
 }
 
-/** Scalar Sobel (odd sizes only — every real texture is a power of two). */
+/** Scalar Sobel: the MVP build's path, and odd sizes in the SIMD build. */
 function sobelNormalScalar(src: usize, dst: usize, s: i32, strength: f64): void {
   for (let y = 0; y < s; y++) {
     const ym = y == 0 ? s - 1 : y - 1;
@@ -261,7 +277,7 @@ function sobelNormalScalar(src: usize, dst: usize, s: i32, strength: f64): void 
       const dx = (cT + 2.0 * cM + cB) - (aT + 2.0 * aM + aB);
       const dy = (aB + 2.0 * bB + cB) - (aT + 2.0 * bT + cT);
       let nx = -dx * strength;
-      let ny = -dy * strength;
+      let ny = dy * strength;
       const inv = 1.0 / v8HypotXY1(nx, ny);
       nx *= inv;
       ny *= inv;

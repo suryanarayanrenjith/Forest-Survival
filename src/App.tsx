@@ -42,6 +42,7 @@ import { createAtmosphericHazeMaterial, createSkyDomeMaterial, updateShaderTime 
 import { getMapConfig, getRandomMap, DEFAULT_MAP, type MapConfig, type MapType } from './utils/MapSystem';
 import { applyGroundTerrainShader, createTerrainSeed, createTerrainUniforms, disposeGroundDetailTextures, resolveTerrainProfile, setGroundDetailScale, terrainQualityFor, terrainSegments } from './utils/TerrainSystem';
 import { setSurfaceSupersample } from './utils/ProceduralSurface';
+import { setWeatherCoat, setWeatherCoatKind } from './utils/WeatherCoat';
 import { loadBakery } from './wasm/bakery';
 import { TerrainInstancer } from './utils/TerrainInstancer';
 import { getHDRIEnvironmentIntensity, getHDRIEnvironmentProfile, loadHDRIEnvironment, type HDRIEnvironmentProfile } from './utils/HDRIEnvironment';
@@ -95,7 +96,7 @@ import {
   SPLITTER_CHILDREN,
 } from './utils/EnemyArchetypes';
 import { RagdollSystem, type RagdollLimbSpec } from './utils/RagdollSystem';
-import { PhysicsWorld, GROUP_DEBRIS, GROUP_RAGDOLL, GROUP_WORLD, groups as physicsGroups } from './utils/PhysicsWorld';
+import { PhysicsWorld, BLOCKER_STRIDE, GROUP_DEBRIS, GROUP_RAGDOLL, GROUP_WORLD, groups as physicsGroups } from './utils/PhysicsWorld';
 import { DIFFICULTY_MULT } from '../convex/gameLimits';
 import { RigidDebris } from './utils/RigidDebris';
 import { BattleDamageSystem } from './utils/BattleDamage';
@@ -1369,7 +1370,6 @@ const ForestSurvivalGame = () => {
     const mpTgtY: number[] = [];
     const mpTgtZ: number[] = [];
     const mpTgtCount: number[] = [];
-    const mpTgtYaw: number[] = [];   // each player's view yaw (YXZ euler .y)
     const mpTgtIndex = new Map<string, number>();
     let mpDesiredCap = 0;
     const _focusVec = new THREE.Vector3();
@@ -1378,10 +1378,10 @@ const ForestSurvivalGame = () => {
     const _hackFocus = new THREE.Vector3();
     const _hackSparkDir = new THREE.Vector3();
     const TARGET_EVAL_MS = 2000; // sticky-target re-evaluation cadence
-    const mpAddTarget = (id: string, x: number, y: number, z: number, yaw: number) => {
+    const mpAddTarget = (id: string, x: number, y: number, z: number) => {
       const idx = mpTgtIds.length;
       mpTgtIds.push(id);
-      mpTgtX[idx] = x; mpTgtY[idx] = y; mpTgtZ[idx] = z; mpTgtCount[idx] = 0; mpTgtYaw[idx] = yaw;
+      mpTgtX[idx] = x; mpTgtY[idx] = y; mpTgtZ[idx] = z; mpTgtCount[idx] = 0;
       mpTgtIndex.set(id, idx);
     };
     // Nearest target that's still under the fair cap; falls back to the
@@ -1543,11 +1543,9 @@ const ForestSurvivalGame = () => {
     const squad = tacticalActive && !isTutorialMode ? new SquadCoordinator(classicDifficulty) : null;
     /** Squad group of the robots hunting the LOCAL player. */
     const LOCAL_SQUAD = '__local';
-    // Robots that fight in the coordinated melee ring. Bosses, elites, the
-    // Revenant (blink/shield) and Leapers (pounce) keep their own engagement.
+    // Robots that take a surround slot. Bosses, elites, the Revenant
+    // (blink/shield) and Leapers (pounce) keep their own engagement.
     const SQUAD_MELEE = new Set<PooledEnemyType>(['normal', 'fast', 'tank', 'bulwark', 'splitter']);
-    // A robot the player walks right into defends itself, token or not.
-    const SQUAD_POINT_BLANK = 3.0;
     const _squadSeek = new THREE.Vector3();
     const _aimLead = { x: 0, z: 0 };
 
@@ -2691,6 +2689,13 @@ const ForestSurvivalGame = () => {
     // Auto time of day = living weather; a fixed Day / Night pick stays clear.
     weatherSystem.setDynamic(actualTimeOfDay === 'auto');
     weatherSystem.setClimate(selectedMap);
+    // This map's calamity COATS everything standing in it — robots, players,
+    // weapons, pickups, props (WeatherCoat.ts): rain water, desert dust,
+    // tundra snow + frost, wasteland ash + embers, swamp spore slime, vale
+    // wisps. Medium preset and up (the post-FX tiers); below that it isn't
+    // compiled in. Set before anything compiles (the warmup below).
+    setWeatherCoatKind(graphicsPreset.postProcessing, weatherSystem.getStormKind());
+    let weatherCoatAmt = 0;
     // The world you can hear: weather beds, thunder, wildlife, foliage foley.
     const ambienceAudio = new AmbienceAudio(selectedMap, weatherSystem.getStormKind());
     weatherSystem.onStrike = (e) => ambienceAudio.thunder(e);
@@ -2748,6 +2753,8 @@ const ForestSurvivalGame = () => {
     // every system transparently uses its lightweight fallback. Ragdolls stay
     // behind the Ragdoll Physics setting (checked at each death).
     const physicsWorld = new PhysicsWorld(18);
+    /** Radius of a player's kinematic body (feet-to-head capsule) in the physics world. */
+    const PLAYER_PUSH_RADIUS = 0.85;
     physicsWorld.setGround((x, z) => visualGroundY(x, z));
     physicsWorld.setPropQuery((x, z, r, visit) => {
       const near = collidableGrid.queryRadius(x, z, r + maxCollidableRadius);
@@ -10050,7 +10057,13 @@ const ForestSurvivalGame = () => {
       // A real rigid body on the shared physics world — it tumbles, rolls
       // over its edges and glances off trunks and corpses. The hand-rolled
       // arc below is only the fallback until the physics WASM is ready.
-      const rigid = rigidDebris.launch(gib, { vel, spin, life: 4.5, density: 1.2, onImpact: debrisClank });
+      // A BALL collider so the head ROLLS — walk or sprint into it and it runs
+      // off like a kicked football (players are kinematic bodies in the same
+      // world). It lingers long enough to be played with before shrinking away.
+      const rigid = rigidDebris.launch(gib, {
+        vel, spin, life: 25, density: 1.2, shape: 'ball', restitution: 0.5, friction: 0.7,
+        angularDamping: 0.22, onImpact: debrisClank,
+      });
       // Severed cable bundle torn out WITH the head — dangles from the neck
       // underside and whips around as the gib tumbles. Added AFTER the
       // collider is fitted so the wires never inflate the box.
@@ -11533,47 +11546,111 @@ const ForestSurvivalGame = () => {
     // and the mark is reconstructed on the armour surface facing the source. Size
     // scales with damage (SMG pock → sniper/launcher breach) × crit × enemy type.
     // Purely cosmetic, so it runs for guests too (event-driven, not health-owned).
+    // ── Real armour surface ── the bullet hit-test is a coarse cylinder, so its
+    // "contact" lies on a virtual shell about a metre out (a dead-centre shot
+    // even lands INSIDE the robot) — stamping there is what left marks
+    // floating off the body. Instead cast the shot (or the line from the
+    // damage source) at the robot's actual VISIBLE armour meshes and stamp on
+    // the face it strikes, square to that face. Only on damaging hits, so the
+    // raycast cost is per hit, never per frame.
+    const _dmgRay = new THREE.Raycaster();
+    _dmgRay.camera = camera; // sprites in an enemy's hierarchy need it
+    const _dmgHits: THREE.Intersection[] = [];
+    const _dmgNM = new THREE.Matrix3();
+    const _dmgDir = new THREE.Vector3();
+    const _dmgFrom = new THREE.Vector3();
+    /** The armour mesh armourHit struck (the mark is cut from its triangles). */
+    let _dentMesh: THREE.Mesh | null = null;
+    const _dmgStyle: { shotDir?: THREE.Vector3; blunt?: boolean } = {};
+    const renderedUnder = (o: THREE.Object3D, root: THREE.Object3D): boolean => {
+      for (let n: THREE.Object3D | null = o; n; n = n.parent) {
+        if (!n.visible) return false;
+        if (n === root) return true;
+      }
+      return false;
+    };
+    /** First visible, opaque armour face along the ray → _dentPos/_dentNrm/_dentMesh. */
+    const armourHit = (enemy: Enemy, from: THREE.Vector3, dir: THREE.Vector3): boolean => {
+      _dmgRay.set(from, dir);
+      _dmgRay.far = 40;
+      _dmgHits.length = 0;
+      _dmgRay.intersectObject(enemy.mesh, true, _dmgHits);
+      for (let h = 0; h < _dmgHits.length; h++) {
+        const hit = _dmgHits[h];
+        const o = hit.object as THREE.Mesh;
+        if (!o.isMesh || !hit.face || o.userData.isBattleDamage) continue;
+        const mat = o.material as THREE.Material | THREE.Material[];
+        if (Array.isArray(mat) || mat.transparent || !mat.visible) continue;
+        if (!renderedUnder(o, enemy.mesh)) continue;
+        _dentPos.copy(hit.point);
+        _dmgNM.getNormalMatrix(o.matrixWorld);
+        _dentNrm.copy(hit.face.normal).applyMatrix3(_dmgNM).normalize();
+        if (_dentNrm.dot(dir) > 0) _dentNrm.negate();
+        _dentMesh = o;
+        return true;
+      }
+      return false;
+    };
+
     const stampEnemyDamage = (
       enemy: Enemy,
       dmg: number,
       isCrit: boolean,
       contactPos?: THREE.Vector3,
       sourcePos?: THREE.Vector3,
+      rayDir?: THREE.Vector3,
     ) => {
       if (!enemy || enemy.dead) return;
       const ts = enemyTypeScale(enemy.type);
-      // Robot bodies are upright boxes, so the armour normal at any hit is
-      // (almost) HORIZONTAL — measured from the body's central vertical axis AT
-      // THE HIT'S OWN HEIGHT, never from enemy.mesh.position (the group origin
-      // sits at hip height, so subtracting it tilted every mark upward and made
-      // the decal float off at an angle). This keeps the dent lying FLAT on the
-      // plating, square to the surface it hit.
+      let onArmour = false;
+      _dentMesh = null;
       if (contactPos) {
-        _dentAxis.set(enemy.mesh.position.x, contactPos.y, enemy.mesh.position.z);
-        _dentNrm.subVectors(contactPos, _dentAxis); // horizontal by construction
+        // The round's own path first; a graze the coarse cylinder counted but
+        // the mesh doesn't → the armour on that side, straight at the body axis.
+        if (rayDir && rayDir.lengthSq() > 1e-8) {
+          _dmgDir.copy(rayDir).normalize();
+          _dmgFrom.copy(contactPos).addScaledVector(_dmgDir, -4 * ts);
+          onArmour = armourHit(enemy, _dmgFrom, _dmgDir);
+        }
+        if (!onArmour) {
+          _dmgDir.set(enemy.mesh.position.x - contactPos.x, 0, enemy.mesh.position.z - contactPos.z);
+          if (_dmgDir.lengthSq() > 1e-6) {
+            _dmgDir.normalize();
+            _dmgFrom.copy(contactPos).addScaledVector(_dmgDir, -4 * ts);
+            onArmour = armourHit(enemy, _dmgFrom, _dmgDir);
+          }
+        }
+        if (!onArmour) {
+          // Last try: straight from the contact at the chest.
+          _dentAxis.set(enemy.mesh.position.x, enemy.mesh.position.y + 0.85 * ts, enemy.mesh.position.z);
+          _dmgDir.subVectors(_dentAxis, contactPos);
+          if (_dmgDir.lengthSq() > 1e-6) {
+            _dmgDir.normalize();
+            _dmgFrom.copy(_dentAxis).addScaledVector(_dmgDir, -4 * ts);
+            onArmour = armourHit(enemy, _dmgFrom, _dmgDir);
+          }
+        }
       } else if (sourcePos) {
-        _dentNrm.subVectors(sourcePos, enemy.mesh.position);
-        _dentNrm.y = 0;                              // flatten AOE normals too
-      } else {
-        _dentNrm.set(0, 0, 1);
+        // Blast / melee / trample: the armour facing the source, at chest height.
+        _dentAxis.set(enemy.mesh.position.x, enemy.mesh.position.y + 0.85 * ts, enemy.mesh.position.z);
+        _dmgDir.subVectors(_dentAxis, sourcePos);
+        if (_dmgDir.lengthSq() > 1e-6) {
+          _dmgDir.normalize();
+          _dmgFrom.copy(_dentAxis).addScaledVector(_dmgDir, -4 * ts);
+          onArmour = armourHit(enemy, _dmgFrom, _dmgDir);
+        }
       }
-      if (_dentNrm.lengthSq() < 1e-5) _dentNrm.set(0, 0, 1);
-      _dentNrm.normalize();
-      // Stamp at the EXACT contact point — flush with the plating. The old
-      // extra 0.06×ts "proud" offset stacked with addImpact's own nudge to
-      // float every mark ~10cm off the body (the reported "damage sits as an
-      // overlay" bug). Z-fighting is handled in depth space by the decal
-      // material's polygonOffset, and the dished decal rim tucks INTO the
-      // armour, so the mark now reads as damage engraved in the surface.
-      if (contactPos) {
-        _dentPos.copy(contactPos);
-      } else {
-        // AOE: reconstruct a chest-height point on the surface facing the blast.
-        _dentPos.set(enemy.mesh.position.x, enemy.mesh.position.y + 0.85 * ts, enemy.mesh.position.z)
-          .addScaledVector(_dentNrm, 0.42 * ts);
-      }
+      // No armour face found → no mark. A reconstructed point would have to
+      // float a flat sticker in front of the body (what read as an overlay).
+      if (!onArmour || !_dentMesh) return;
       const size = Math.min(1.05, 0.26 + dmg * 0.010) * ts * (isCrit ? 1.4 : 1);
-      battleDamage.addImpact(enemy.mesh, _dentPos, _dentNrm, size);
+      // The motif follows the hit: a round's own path (breach square-on, a
+      // gouge along it when it grazes), else a blunt blast / strike dent.
+      _dmgStyle.shotDir = contactPos && rayDir && rayDir.lengthSq() > 1e-8 ? rayDir : undefined;
+      _dmgStyle.blunt = !_dmgStyle.shotDir;
+      battleDamage.addImpact(enemy.mesh, _dentMesh, _dentPos, _dentNrm, size, _dmgStyle);
+      _dmgStyle.shotDir = undefined;
+      _dentMesh = null;
     };
 
     // Pour a puff of heavy sooty smoke off a critically-damaged / hacked robot.
@@ -13988,6 +14065,28 @@ const ForestSurvivalGame = () => {
       groundShaderUniforms.uRainDamp.value = selectedMap === 'deep_forest' ? 0 : weatherMods.wetness;
       // Every rain map: bark and stone darken and turn glossy as they soak.
       biomeSystem.setPropWetness(weatherMods.wetness);
+      // …and everything standing out in the storm takes its coat. Rain: the
+      // soak IS `wetness` (it lingers as things dry; rivulets run only while
+      // it pours). Every other species reports its front as `rainAmount`:
+      // the coat builds over ~20 s of storm and wears off over ~1 min after.
+      {
+        const windDir = biomeSystem.getWindDir();
+        if (weatherSystem.getStormKind() === 'rain') {
+          weatherCoatAmt = weatherMods.wetness;
+          setWeatherCoat(
+            weatherMods.wetness,
+            weatherMods.rainAmount * Math.min(1, weatherMods.wetness * 3),
+            windDir.x, windDir.y, performance.now() * 0.001,
+          );
+        } else {
+          const target = weatherMods.rainAmount;
+          const tau = target > weatherCoatAmt ? 20 : 65;
+          weatherCoatAmt += (target - weatherCoatAmt) * (1 - Math.exp(-rawDelta / tau));
+          setWeatherCoat(weatherCoatAmt, weatherMods.rainAmount, windDir.x, windDir.y, performance.now() * 0.001);
+        }
+        // The gale also drives loose debris — severed heads, gibs — downwind.
+        physicsWorld.setWind(windDir.x * weatherMods.wind, windDir.y * weatherMods.wind);
+      }
 
       const sunDirection = computeSunDirection();
 
@@ -14150,6 +14249,11 @@ const ForestSurvivalGame = () => {
       });
       // Participating medium: sun shafts, ground mist, height fog, local-light haze.
       updateVolumetricAtmosphere(rawDelta, sunDirection);
+      // Battle damage re-lights the armour with exactly this key + sky light.
+      battleDamage.setLighting(
+        sunDirection, mainLight.color, mainLight.intensity,
+        skyLight.color, skyLight.groundColor, skyLight.intensity, (scene.fog as THREE.FogExp2).density,
+      );
 
       // Update sky dome shader
       if (skyMaterial.uniforms.time) {
@@ -15813,6 +15917,14 @@ const ForestSurvivalGame = () => {
         }
       }
 
+      // Dead robots have WEIGHT: after every move below, find the corpses the
+      // body would be leaning on and cap the step along each one's contact
+      // normal to the share of pace that wreck can be shoved at. The physics step moves
+      // the corpse by that same amount, so you drive it ahead of you — a scout
+      // shell slides, a tank hull barely shifts — and you slip past sideways.
+      // A Ranger dash ploughs straight through (it bowls live robots too).
+      const corpseMoveX = camera.position.x, corpseMoveZ = camera.position.z;
+
       // Movement with collision detection + wall-sliding (skip if dashing)
       if (!isDashing && moving('moveForward')) {
         attemptMove(_moveDirection.x * currentSpeed, _moveDirection.z * currentSpeed);
@@ -15850,6 +15962,35 @@ const ForestSurvivalGame = () => {
           _touchMove.normalize();
           const step = currentSpeed * mag;
           attemptMove(_touchMove.x * step, _touchMove.z * step);
+        }
+      }
+      // Probed at the move's END, so the very first frame of contact is
+      // already capped (probing the start let that frame shove at full pace).
+      const corpseBlockN = isDashing || (camera.position.x === corpseMoveX && camera.position.z === corpseMoveZ)
+        ? 0
+        : physicsWorld.corpseBlockers(camera.position.x, camera.position.y - currentCameraHeight,
+          camera.position.z, currentCameraHeight, PLAYER_PUSH_RADIUS);
+      if (corpseBlockN > 0) {
+        let mdx = camera.position.x - corpseMoveX, mdz = camera.position.z - corpseMoveZ;
+        const bl = physicsWorld.blockers;
+        for (let bi = 0; bi < corpseBlockN; bi++) {
+          const bo = bi * BLOCKER_STRIDE;
+          const bnx = bl[bo], bnz = bl[bo + 1];
+          const into = mdx * bnx + mdz * bnz;
+          if (into <= 0) continue;
+          const keep = 1 - bl[bo + 2];
+          mdx -= bnx * into * keep;
+          mdz -= bnz * into * keep;
+        }
+        const cmx = corpseMoveX + mdx, cmz = corpseMoveZ + mdz;
+        // The capped point lies inside the move already made, but re-test it
+        // anyway (a corner between a corpse and a trunk): stay put if blocked.
+        if (!checkTerrainCollision(cmx, cmz, camera.position.y) && !overlapsBarrel(cmx, cmz)) {
+          camera.position.x = cmx;
+          camera.position.z = cmz;
+        } else {
+          camera.position.x = corpseMoveX;
+          camera.position.z = corpseMoveZ;
         }
       }
 
@@ -17305,7 +17446,7 @@ const ForestSurvivalGame = () => {
             // Punch a metal dent + scrape a scuff into the armour at the exact
             // point of contact (size scales with damage, bigger on a crit). The
             // marks accumulate so the robot is visibly battered by low health.
-            stampEnemyDamage(enemy, damage, isCritical, bullet.mesh.position);
+            stampEnemyDamage(enemy, damage, isCritical, bullet.mesh.position, undefined, bullet.velocity);
 
             // ── CINEMATIC IMPACT FEEDBACK (toggleable) ──
             // A world-space hit-confirm flash + shockring snaps at the exact
@@ -17434,6 +17575,24 @@ const ForestSurvivalGame = () => {
       // in bullet-time together. The ground heightfield follows the flat
       // gameplay disc (centred on the player). No-op while nothing dynamic
       // exists; the death loop below reads the corpse results.
+      // Players are bodies in this world: severed heads and debris are KICKED
+      // (kinematic — a head rolls away like a ball) and corpses are SHOVED by
+      // weight (see corpseBlockers in the movement block). Each client moves
+      // its own physics copy with everyone it can see. Jumping clears them
+      // (the capsule's feet ride the camera height). The local move is
+      // already weight-capped (`capped`), except mid-dash.
+      if (health > 0 && !isGameOver) {
+        physicsWorld.setPusher('local', camera.position.x, camera.position.y - currentCameraHeight,
+          camera.position.z, currentCameraHeight, PLAYER_PUSH_RADIUS, !isDashing);
+      }
+      if (mp) {
+        mp.getRemotePlayers().forEach((p) => {
+          if (!p.isAlive) return;
+          const h = p.crouch ? crouchHeight : standingHeight;
+          physicsWorld.setPusher(p.id, p.position.x, p.position.y - h, p.position.z, h, PLAYER_PUSH_RADIUS);
+        });
+      }
+      physicsWorld.endPusherFrame();
       physicsWorld.setCentre(ground.position.x, ground.position.z);
       physicsWorld.step(delta);
       rigidDebris.update(delta);
@@ -17488,12 +17647,12 @@ const ForestSurvivalGame = () => {
         mpTgtIndex.clear();
         const localPlayer = mp.getLocalPlayer();
         if (localPlayer.isAlive) {
-          mpAddTarget(localPlayer.id, camera.position.x, camera.position.y, camera.position.z, euler.y);
+          mpAddTarget(localPlayer.id, camera.position.x, camera.position.y, camera.position.z);
         }
         const tacticsNow = performance.now();
         mp.getRemotePlayers().forEach((p) => {
           if (!p.isAlive) return;
-          mpAddTarget(p.id, p.position.x, p.position.y, p.position.z, p.rotation.y);
+          mpAddTarget(p.id, p.position.x, p.position.y, p.position.z);
           // Per-player tactical read + velocity estimate from the synced stream.
           remoteTactics?.track(p.id, p.position.x, p.position.z, tacticsNow, delta);
         });
@@ -17914,8 +18073,6 @@ const ForestSurvivalGame = () => {
         let focusPos: THREE.Vector3 = camera.position;
         let focusVel: THREE.Vector3 = playerVelocity;
         let focusPlayerId: string | null = null;
-        // The hunted player's horizontal view direction (blind-side reads).
-        let focusViewX = escortFx, focusViewZ = escortFz;
         if (isMpHost && mp && mpTgtIds.length > 0 && !enemy.hijacked) {
           let tIdx = enemy.targetPlayerId !== undefined ? (mpTgtIndex.get(enemy.targetPlayerId) ?? -1) : -1;
           if (tIdx === -1) {
@@ -17941,8 +18098,6 @@ const ForestSurvivalGame = () => {
             // Remote players are led / intercepted like the local one: their
             // velocity is estimated from the synced position stream.
             focusVel = remoteTactics ? remoteTactics.velocity(focusPlayerId, _remoteVel) : _zeroVel;
-            focusViewX = -Math.sin(mpTgtYaw[tIdx]);
-            focusViewZ = -Math.cos(mpTgtYaw[tIdx]);
           }
         }
 
@@ -18240,9 +18395,13 @@ const ForestSurvivalGame = () => {
           if (squad && !stragglerHunt && !enemy.hacked && !enemy.hijacked && !decoyTarget && !allyTarget
               && !targetCloaked && SQUAD_MELEE.has(enemy.type) && !enemy.isMiniBoss
               && enemy.attackSystem && distance < SQUAD_ENGAGE_RADIUS && frameNowMs >= (enemy.ccUntil ?? 0)) {
+            // Horizontal reach: AttackSystem measures in 3D, hips → eyes.
+            const reach3 = enemy.attackSystem.getAttackRange();
+            const reachDy = focusPos.y - enemy.mesh.position.y;
+            const reachH = Math.sqrt(Math.max(0, reach3 * reach3 - reachDy * reachDy));
             squadOrder = squad.register(
-              enemy, enemy.mesh.position.x, enemy.mesh.position.z, enemy.attackSystem.getAttackRange(),
-              focusPlayerId ?? LOCAL_SQUAD, focusPos.x, focusPos.z, focusViewX, focusViewZ,
+              enemy, enemy.mesh.position.x, enemy.mesh.position.z, reachH,
+              focusPlayerId ?? LOCAL_SQUAD, focusPos.x, focusPos.z,
             );
           }
 
@@ -18298,15 +18457,15 @@ const ForestSurvivalGame = () => {
               squadSpeed = 1.3;
               squadFleeing = true;
             } else if (squadOrder) {
-              if (squadOrder.token) {
-                squad.strikeTarget(enemy.mesh.position.x, enemy.mesh.position.z, focusPos.x, focusPos.z, _squadSeek);
-              } else {
-                squadSpeed = squad.stalkTarget(
-                  squadOrder, enemy.mesh.position.x, enemy.mesh.position.z, focusPos.x, focusPos.z, _squadSeek,
-                );
+              // Spiral in to its own striking position round the player; 0 =
+              // it's there — plant and fight (no walking on the spot).
+              squadSpeed = squad.approach(
+                squadOrder, enemy.mesh.position.x, enemy.mesh.position.z, focusPos.x, focusPos.z, _squadSeek,
+              );
+              if (squadSpeed > 0) {
+                _squadSeek.y = 0;
+                seekTarget = _squadSeek;
               }
-              _squadSeek.y = 0;
-              seekTarget = _squadSeek;
             }
           }
           let steerX = seekTarget.x - enemy.mesh.position.x;
@@ -18423,7 +18582,10 @@ const ForestSurvivalGame = () => {
             const jewel = enemy.crown.userData.jewel as THREE.Mesh | undefined;
             if (jewel) jewel.rotation.y -= delta * 3.2;
           }
-          const isMoving = !ccActive && distance > 2.2 && (!enemy.attackSystem || enemy.attackSystem.canMove());
+          // A squad robot that has reached its striking position stands its
+          // ground (squadSpeed 0) — it turns to face and fights from there.
+          const isMoving = !ccActive && distance > 2.2 && squadSpeed > 0
+            && (!enemy.attackSystem || enemy.attackSystem.canMove());
 
           if (isMoving) {
             // Frame-rate independent step (×60 keeps the original 60fps feel)
@@ -18613,7 +18775,10 @@ const ForestSurvivalGame = () => {
             // A blocked robot (no real travel) drops into the idle stance.
             const gaitK = Math.min(1, delta * 14);
             let bodyBob: number;
-            if (movedLen > 0.0005) {
+            // Stride only when the robot is genuinely travelling: one shoved
+            // against the crowd or a trunk (moving a sliver of its step) stands
+            // in its idle stance instead of marching on the spot.
+            if (movedLen > Math.max(0.0005, step * 0.3)) {
               const speedU = movedLen / Math.max(1e-4, delta) / baseScale;
               const run = THREE.MathUtils.clamp((speedU - 3) / 7, 0, 1);
               bodyBob = driveRobotGait(enemy, walkPhase, run, gaitK, enemy.isDodging);
@@ -19309,11 +19474,9 @@ const ForestSurvivalGame = () => {
           // started and the lunge/hit checks below are skipped. This is what
           // makes the cloak read as "they lost me", not "they swing through me".
           // (A turned unit with no prey — an ally escorting the player — never swings.)
-          // Squad: a waiting robot holds its ring (no swing) unless the player is
-          // right in its face, and one scrambling clear of a grenade never swings.
-          const squadHolds = squadOrder !== null && !squadOrder.token && distance > SQUAD_POINT_BLANK;
+          // A robot scrambling clear of a grenade never swings.
           const shouldAttack = distance < 7.0 && !targetCloaked && frameNowMs >= (enemy.ccUntil ?? 0)
-            && (!enemy.hacked || hackVictim !== null) && !squadHolds && !squadFleeing;
+            && (!enemy.hacked || hackVictim !== null) && !squadFleeing;
           if (shouldAttack) {
             // tryAttack returns true only on the frame a NEW swing starts, so
             // this is the windup telegraph — a positional cue that gives the
@@ -19324,7 +19487,6 @@ const ForestSurvivalGame = () => {
               focusPos
             );
             if (swung) {
-              if (squadOrder) squad?.noteSwing(enemy, frameNowMs);
               const ap = enemy.mesh.position;
               const heavy = enemy.type === 'tank' || enemy.type === 'boss' || enemy.isMiniBoss === true;
               soundManager.playAt('enemy_attack', ap.x, ap.y, ap.z,

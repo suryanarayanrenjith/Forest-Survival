@@ -10,8 +10,9 @@
  * sample-for-sample), 2–5× faster — the normal-map Sobel uses SIMD.
  *
  * ALWAYS OPTIONAL. Every wrapper returns null/false when the module isn't
- * loaded yet, failed to load (no WebAssembly / no SIMD / blocked fetch) or
- * trapped, and the caller then runs its original JS. Output is identical
+ * loaded yet, failed to load (no WebAssembly / blocked fetch / a CSP that
+ * forbids compiling it) or trapped, and the caller then runs its original JS.
+ * Engines without SIMD get the pure WebAssembly 1.0 build (see bakeryCore). Output is identical
  * either way; only the time differs. (The one exception is what the time buys:
  * the 2× "supersampled" surfaces are only built when WASM is ready — see
  * ProceduralSurface.surfaceSupersample and TerrainSystem.)
@@ -23,6 +24,9 @@ import {
   instantiateBakery, runGroundDetail,
   type BakeryExports, type GroundDetailKindName,
 } from './bakeryCore';
+// A CLASSIC worker (Vite bundles it as an IIFE): module workers are missing
+// from older Safari / Firefox, classic ones run everywhere workers exist.
+import BakeryWorker from './bakery.worker.ts?worker';
 
 let wasm: BakeryExports | null = null;
 let loading: Promise<boolean> | null = null;
@@ -125,7 +129,7 @@ export function bakeGroundDetailAsync(kind: GroundDetailKindName, scale: number)
   return new Promise((resolve) => {
     try {
       if (!worker) {
-        worker = new Worker(new URL('./bakery.worker.ts', import.meta.url), { type: 'module' });
+        worker = new BakeryWorker();
         worker.onmessage = (e: MessageEvent<{ id: number; data?: Uint8Array; error?: string }>) => {
           const done = jobs.get(e.data.id);
           jobs.delete(e.data.id);
@@ -173,12 +177,17 @@ export function wasmGunshot(buffer: AudioBuffer, s: GunshotParams, seed: number)
       s.crack, s.crackDecay, s.blast, s.blastLo, s.blastHi, s.blastDecay,
       s.tail, s.punchHz, s.sweep, s.punchDecay, s.punch, s.mechAt, s.mech, s.hiss ?? 0,
     );
-    buffer.copyToChannel(new Float32Array(w.memory.buffer, L, len), 0);
-    buffer.copyToChannel(new Float32Array(w.memory.buffer, R, len), 1);
+    writeStereo(buffer, w, L, R, len);
     return true;
   } catch (err) {
     return fail(err) ?? false;
   }
+}
+
+/** Copy the kernel's two channels out (getChannelData works everywhere; copyToChannel is newer). */
+function writeStereo(buffer: AudioBuffer, w: BakeryExports, L: number, R: number, len: number): void {
+  buffer.getChannelData(0).set(new Float32Array(w.memory.buffer, L, len));
+  buffer.getChannelData(1).set(new Float32Array(w.memory.buffer, R, len));
 }
 
 /** Parameters of SoundDesign.AcousticSpec. */
@@ -201,8 +210,7 @@ export function wasmImpulse(buffer: AudioBuffer, a: ImpulseParams, seed: number)
       L, R, len, buffer.sampleRate, seed >>> 0, a.decay, a.damp, a.early,
       echoes.length, echoes[0] ?? 0, echoes[1] ?? 0, echoes[2] ?? 0, a.echoLevel ?? 0.2,
     );
-    buffer.copyToChannel(new Float32Array(w.memory.buffer, L, len), 0);
-    buffer.copyToChannel(new Float32Array(w.memory.buffer, R, len), 1);
+    writeStereo(buffer, w, L, R, len);
     return true;
   } catch (err) {
     return fail(err) ?? false;

@@ -121,17 +121,13 @@ Notes for anyone touching the fonts:
 
 ## Dependencies
 
-`npm audit` is expected to report **0 vulnerabilities** in anything that ships. Run it before releasing.
-Known exception (dev tooling only): GHSA-g3hv-75wg-m249 in `minimatch` < 11.0.1, reached through
-`eslint` / `typescript-eslint`. There is no patched 3.x / 9.x line and both tools pin those majors,
-so the only "fix" is a breaking downgrade of typescript-eslint. It is a glob-pattern DoS in the
-linter, which only ever sees our own patterns and is not part of the Vercel build output.
-Re-check when ESLint moves to minimatch 11.
+`npm audit` is expected to report **0 vulnerabilities**. Run it before releasing.
 `package.json` can't carry comments either, so the non-obvious entries are explained here:
 
 | Entry | Why |
 |---|---|
 | `overrides.postcss-selector-parser: ^7.1.7` | Tailwind 3 (via `postcss-nested`) still asks for `^6`, and every 6.x is affected by GHSA-rj75-hqrm-r3gf / GHSA-w9m9-85wc-3x92. The only fix is 7.1.6+, whose one major change (safe insertion during iteration) Tailwind doesn't depend on — the generated CSS was verified **byte-identical** before and after. Drop the override once Tailwind is upgraded to v4. |
+| `overrides.minimatch: 11.0.3` | GHSA-g3hv-75wg-m249 (glob-pattern DoS) affects every `minimatch` below 11.0.1 with **no** 3.x / 9.x / 10.x backport, and even the latest ESLint (10.x) still asks for `^10`. Forced to 11.x for `eslint`, `@eslint/config-array`, `@eslint/eslintrc` and `typescript-estree` — all of them only use the `Minimatch` class or the named `minimatch` export, which v11 keeps; lint output was verified identical. **Exception to the two-week rule:** every patched release was under a week old, so 11.0.3 (the release after the fix's follow-ups) was chosen; it is lint-time tooling and never ships. Drop the override once ESLint depends on minimatch ≥ 11.0.1. |
 | `overrides.ws`, `overrides.@auth/core` | Pin patched versions of transitive deps from `peerjs` / `@convex-dev/auth`. |
 | `lucia` (direct dependency) | `convex/auth.ts` imports `Scrypt` from it for password hashing. It used to arrive only transitively through `@convex-dev/auth`; declared explicitly (same `^3.2` range, deduped) so a future auth release that drops it can't silently break sign-in. |
 | `motion` (exact pin) | UI animation library, pinned exactly to a release that had been public for over two weeks when adopted. Bump deliberately, not via `^`. |

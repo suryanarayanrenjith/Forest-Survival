@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type * as RAPIER from '@dimforge/rapier3d-compat';
-import { GROUP_DEBRIS, GROUP_RAGDOLL, GROUP_THROWN, GROUP_WORLD, groups, type PhysicsWorld } from './PhysicsWorld';
+import { GROUP_DEBRIS, GROUP_PLAYER, GROUP_RAGDOLL, GROUP_THROWN, GROUP_WORLD, groups, type PhysicsWorld } from './PhysicsWorld';
 
 /**
  * RigidDebris — loose robot parts as real rigid bodies.
@@ -30,6 +30,14 @@ export interface DebrisLaunch {
   friction?: number;
   /** Fit the collider to this subtree instead of the whole object (e.g. skip dangling wires). */
   fitTo?: THREE.Object3D;
+  /**
+   * 'box' (default): a rounded box fitted to the part — tumbles and settles.
+   * 'ball': a sphere fitted to the part — ROLLS, so a severed head kicked by
+   * a passing player (or a blast) runs along the ground like a ball.
+   */
+  shape?: 'box' | 'ball';
+  /** Spin bleed (1/s). Lower = keeps rolling. Default 0.55. */
+  angularDamping?: number;
   /** A hard ground/obstacle contact (first few only) — for a thud. */
   onImpact?: (speed: number, at: THREE.Vector3) => void;
   /** Called once when the piece leaves the scene. */
@@ -53,7 +61,8 @@ const _centre = new THREE.Vector3();
 const _savedPos = new THREE.Vector3();
 const _savedQuat = new THREE.Quaternion();
 const _at = new THREE.Vector3();
-const DEBRIS_GROUPS = groups(GROUP_DEBRIS, GROUP_WORLD | GROUP_RAGDOLL | GROUP_THROWN | GROUP_DEBRIS);
+// Players' kinematic bodies included: loose parts are kicked, never walked through.
+const DEBRIS_GROUPS = groups(GROUP_DEBRIS, GROUP_WORLD | GROUP_RAGDOLL | GROUP_THROWN | GROUP_DEBRIS | GROUP_PLAYER);
 const SHRINK_S = 0.45;
 
 export class RigidDebris {
@@ -101,10 +110,13 @@ export class RigidDebris {
       .setLinvel(o.vel.x, o.vel.y, o.vel.z)
       .setAngvel(o.spin)
       .setLinearDamping(0.08)
-      .setAngularDamping(0.55)
+      .setAngularDamping(o.angularDamping ?? 0.55)
       .setCcdEnabled(true));
     if (!body) return false;
-    world.createCollider(R.ColliderDesc.roundCuboid(hx - border, hy - border, hz - border, border)
+    const shape = o.shape === 'ball'
+      ? R.ColliderDesc.ball((hx + hy + hz) / 3)
+      : R.ColliderDesc.roundCuboid(hx - border, hy - border, hz - border, border);
+    world.createCollider(shape
       .setTranslation(_centre.x, _centre.y, _centre.z)
       .setDensity(o.density ?? 1.4)
       .setRestitution(o.restitution ?? 0.32)

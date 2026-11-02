@@ -7,6 +7,7 @@ import * as THREE from 'three';
 // different mottle tone range), so folding those together would visibly change
 // the baked weapon finishes.
 import { bakeCanvas, bakeTex, heightToNormal, surfaceSupersample } from './ProceduralSurface';
+import { injectWeatherCoat, coatKey } from './WeatherCoat';
 
 export type WeaponType = 'pistol' | 'rifle' | 'shotgun' | 'smg' | 'sniper' | 'minigun' | 'launcher' | 'subverter';
 
@@ -998,8 +999,14 @@ export class GunModel {
     });
     // Crevice darkening from the normal map's height alpha. Shared function +
     // constant cache key ⇒ exactly ONE extra shader program for the whole rig.
-    fresh.onBeforeCompile = _GUN_CAVITY_OBC;
-    fresh.customProgramCacheKey = () => 'gunCavity';
+    // The weather coat in VIEW space: rain beads, dust, snow, ash or spores
+    // stay put on the gun as you turn, while gravity and wind stay world-true
+    // (same program; Medium+).
+    fresh.onBeforeCompile = (shader) => {
+      _GUN_CAVITY_OBC(shader);
+      injectWeatherCoat(shader, { space: 'view' });
+    };
+    fresh.customProgramCacheKey = () => 'gunCavity' + coatKey();
     fresh.userData.cached = true; // dispose loop will skip this
     _gunMaterialCache.set(key, fresh);
     return fresh;

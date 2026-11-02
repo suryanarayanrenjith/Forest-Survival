@@ -127,8 +127,13 @@ export function heightToNormal(src: HTMLCanvasElement, strength: number): THREE.
         const bl = h(x - 1, y + 1), b = h(x, y + 1), br = h(x + 1, y + 1);
         const dx = (tr + 2 * r + br) - (tl + 2 * l + bl);
         const dy = (bl + 2 * b + br) - (tl + 2 * t + tr);
-        // Normalise (-dx, -dy, 1/strength) and pack to 0..255.
-        let nx = -dx * strength, ny = -dy * strength;
+        // Normalise (-dx, +dy, 1/strength) and pack to 0..255. Canvas rows run
+        // DOWN but the texture is uploaded flipY (canvas top = v 1), so +y on
+        // the canvas is −v: ∂h/∂v = −dy and the tangent-space normal's green is
+        // +dy. (It was −dy — every height-baked map in the game was lit
+        // upside-down vertically: rivets and bevels read as recesses under a
+        // high sun, grooves and dents as raised. Verified on a lit test dome.)
+        let nx = -dx * strength, ny = dy * strength;
         const nz = 1;
         const inv = 1 / Math.hypot(nx, ny, nz);
         nx *= inv; ny *= inv;

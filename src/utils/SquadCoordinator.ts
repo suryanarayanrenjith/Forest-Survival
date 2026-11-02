@@ -1,29 +1,27 @@
 /**
- * SQUAD COORDINATOR — who strikes, from where, and when to get out of the way.
- * ===========================================================================
+ * SQUAD COORDINATOR — where each robot fights from, and when to get out of the way.
+ * ================================================================================
  *
  * The per-robot brains (AIBehaviorSystem) and the swarm-wide read of the
- * player (TacticalDirector) decide HOW each robot hunts. What they never did is
- * coordinate the final engagement, so every robot in reach swung at once: a
- * crowd collapsed into one shoving blob in front of the player, attacks landed
- * as an unreadable pile-up, and the only "tactic" was mass. This adds the layer
- * shipped melee games use to make a mob read as a SQUAD:
+ * player (TacticalDirector) decide HOW each robot hunts. On their own, every
+ * robot drove at the same point — the player — so a crowd collapsed into one
+ * shoving blob on one side, the back rows marched in place against the front
+ * rows, and nobody ever came round the sides. This layer turns the last few
+ * metres into a believable melee:
  *
- *   • SURROUND SLOTS — robots inside the engagement radius are given approach
- *     bearings spread evenly around the player (full circle on Hard, a wide
- *     frontal arc on Easy), assigned in angular order with a circular-mean
- *     offset, so each one takes the nearest free side and nobody's path
- *     crosses through the player. Robots with no token circle the ring to
- *     their slot — the squad visibly fans out and closes the escape routes.
+ *   • SURROUND SLOTS — every robot inside the engagement radius gets its own
+ *     striking position: a bearing around the player (a full circle on Hard,
+ *     a wide frontal arc on Easy) at its real striking distance. Bearings are
+ *     assigned in angular order with a circular-mean fit, so each robot takes
+ *     the nearest free side and nobody's path crosses through the player.
+ *     Robots SPIRAL IN to their slot (never orbit at a fixed ring) and then
+ *     PLANT THEIR FEET and fight — small reshuffles as the crowd changes are
+ *     ignored while a robot is engaged, so nothing marches on the spot.
  *
- *   • ATTACK TOKENS (Doom 2016 / Batman Arkham "attack ticket" system) — only a
- *     few robots may press into striking range at once. The rest stalk a ring
- *     just outside their reach, side-stepping and feinting, and rotate in as a
- *     striker finishes its combo or its hold time runs out. Tokens favour
- *     robots the player ISN'T looking at, so the pressure comes from the blind
- *     side. Positional windup audio + the damage-direction indicator make that
- *     readable rather than cheap. A robot the player walks right into always
- *     defends itself (see App's point-blank override).
+ *   • RANKS — the close ring only holds so many bodies. The nearest robots take
+ *     it; the rest form a second rank just behind (realistically unable to
+ *     reach), and step forward the moment a front-rank robot falls. Every robot
+ *     that CAN reach the player attacks — there is no turn-taking.
  *
  *   • DANGER AWARENESS — robots that notice a live frag / C4 scramble out of
  *     its blast radius, after a human-like reaction delay. Not every robot
@@ -34,29 +32,17 @@
  *     time and fire at where the player WILL be. Holding a straight strafe
  *     gets you tagged; changing direction still slips the shot.
  *
- * All of it is tuned per difficulty (Easy keeps the old forgiving feel) and
- * runs wherever the robots are simulated — solo, and the multiplayer HOST.
- * Robots are grouped by the player they hunt, so in multiplayer every player
- * gets their own surround, their own strikers and their own blind side (from
- * that player's synced heading). Cost: one small sort per engaged group per
- * frame — no per-robot planning, no allocation in the hot path.
+ * Tuned per difficulty and run wherever robots are simulated — solo and the
+ * multiplayer HOST, grouped by the player each robot hunts (every player gets
+ * their own surround). Cost: two small sorts per engaged group per frame; no
+ * per-robot planning, no allocation in the hot path.
  */
 
 export type SquadDifficulty = 'easy' | 'medium' | 'hard' | 'adaptive';
 
 interface SquadProfile {
-  /** Robots allowed to press into striking range at once. */
-  tokens: number;
   /** Arc (radians) the surround slots are spread over. */
   arc: number;
-  /** Metres of "closeness" credit for standing outside the player's view. */
-  blindBonus: number;
-  /** A striker hands its token back after this long (ms) … */
-  holdMs: number;
-  /** … or after this many swings, once the last one has played out. */
-  maxSwings: number;
-  /** A robot that just struck waits this long (ms) before it may again. */
-  cooldownMs: number;
   /** Seconds between a grenade landing and robots reacting to it. */
   dangerReact: number;
   /** Share of robots that notice grenades at all (0 = none). */
@@ -68,30 +54,45 @@ interface SquadProfile {
 const TAU = Math.PI * 2;
 
 const PROFILES: Record<SquadDifficulty, SquadProfile> = {
-  easy:     { tokens: 2, arc: Math.PI * 0.9,  blindBonus: 0,   holdMs: 3000, maxSwings: 2, cooldownMs: 1900, dangerReact: 9,    dangerSkill: 0,    aimLead: 0 },
-  medium:   { tokens: 3, arc: Math.PI * 1.2,  blindBonus: 0.5, holdMs: 3600, maxSwings: 2, cooldownMs: 1400, dangerReact: 0.55, dangerSkill: 0.5,  aimLead: 0.55 },
-  hard:     { tokens: 4, arc: TAU,            blindBonus: 3.0, holdMs: 4200, maxSwings: 3, cooldownMs: 950,  dangerReact: 0.3,  dangerSkill: 0.85, aimLead: 0.9 },
-  adaptive: { tokens: 3, arc: Math.PI * 1.75, blindBonus: 2.0, holdMs: 3800, maxSwings: 2, cooldownMs: 1200, dangerReact: 0.4,  dangerSkill: 0.7,  aimLead: 0.75 },
+  easy:     { arc: Math.PI * 1.1,  dangerReact: 9,    dangerSkill: 0,    aimLead: 0 },
+  medium:   { arc: Math.PI * 1.6,  dangerReact: 0.55, dangerSkill: 0.5,  aimLead: 0.55 },
+  hard:     { arc: TAU,            dangerReact: 0.3,  dangerSkill: 0.85, aimLead: 0.9 },
+  adaptive: { arc: Math.PI * 1.8,  dangerReact: 0.4,  dangerSkill: 0.7,  aimLead: 0.75 },
 };
 
 /** Robots further than this from the player hunt freely (AIBehaviorSystem). */
 export const SQUAD_ENGAGE_RADIUS = 18;
-/** How far outside its own strike reach a waiting robot stalks. */
-const RING_MARGIN = 2.2;
-/** Ring spacing (m) per robot before the overflow ring is used. */
-const RING_SPACING = 2.3;
-/** Extra radius of the overflow (second) ring. */
-const OVERFLOW_STEP = 2.8;
-/** Max slot-bearing change per steering target (rad) — robots walk AROUND. */
-const MAX_ORBIT_STEP = 0.7;
+/**
+ * A robot's fighting distance as a share of its HORIZONTAL strike reach …
+ * (App passes √(reach² − height²): AttackSystem measures reach in 3D from the
+ * robot's hips to the player's EYES, ~4 units up, so the flat distance a robot
+ * can actually hit from is much shorter than its nominal reach. Planting at a
+ * share of the nominal reach left normal robots just out of range — they
+ * surrounded the player and never swung.)
+ */
+const STRIKE_SHARE = 0.75;
+/** … clamped to a believable arm's-length band (m). */
+const STRIKE_MIN = 1.2;
+const STRIKE_MAX = 3.2;
+/** Spacing (m) each body needs on the close ring. */
+const BODY_SPACING = 1.9;
+/** The second rank stands this far behind the first. */
+const RANK_STEP = 2.3;
+/** Max bearing change per steering target (rad) — robots come AROUND. */
+const MAX_SWING = 0.6;
+/** Arrival: within this of the slot (m / rad) a robot plants and fights … */
+const ARRIVE_DIST = 0.35;
+const ARRIVE_ANGLE = 0.35;
+/** … and moves again once the player leaves its reach / its slot moved this much. */
+const RELEASE_ANGLE = 1.0;
+/** Planted robots re-close before the player is at the edge of their reach. */
+const RELEASE_REACH = 0.92;
 
-/** One coordinated robot (state persists across frames, keyed by the enemy). */
+/** A robot's standing order (state persists across frames, keyed by the enemy). */
 export interface SquadOrder {
-  /** May press in and strike right now. */
-  token: boolean;
-  /** Assigned approach bearing from the player (radians, atan2(z, x)). */
+  /** Assigned bearing from the player (radians, atan2(z, x)). */
   slot: number;
-  /** Radius of the ring this robot holds while it waits. */
+  /** Distance from the player this robot fights at. */
   ring: number;
 }
 
@@ -106,23 +107,15 @@ interface Member extends SquadOrder {
   reach: number;
   seen: number;
   solved: number;
-  tokenSince: number;
-  swings: number;
-  lastSwingAt: number;
-  cooldownUntil: number;
-  waitingSince: number;
-  strafe: number;
-  strafeFlipAt: number;
+  /** Planted at its slot (arrival hysteresis). */
+  engaged: boolean;
 }
 
 /** The robots engaging one player this frame. */
 interface Group {
   members: Member[];
-  /** Player position + horizontal view direction. */
   px: number;
   pz: number;
-  vx: number;
-  vz: number;
   frame: number;
 }
 
@@ -139,11 +132,17 @@ const wrapAngle = (a: number): number => {
   return a;
 };
 
+const strikeDistance = (reach: number): number =>
+  Math.min(STRIKE_MAX, Math.max(STRIKE_MIN, reach * STRIKE_SHARE));
+
 export class SquadCoordinator {
   private profile: SquadProfile;
   private readonly members = new Map<object, Member>();
   private readonly groups = new Map<string, Group>();
   private readonly byBearing = (a: Member, b: Member) => a.bearing - b.bearing;
+  private readonly byDistance = (a: Member, b: Member) => a.dist - b.dist;
+  private readonly front: Member[] = [];
+  private readonly back: Member[] = [];
   private frame = 0;
   private solveId = 0;
 
@@ -171,14 +170,13 @@ export class SquadCoordinator {
   }
 
   // ── Per-frame protocol ────────────────────────────────────────────────────
-  //   update() at the top of the frame (resolves everyone registered LAST
+  //   update() at the top of the frame (resolves every group registered LAST
   //   frame, then opens this one) → addDanger() per live explosive →
-  //   register() each eligible robot inside the robot loop. Orders therefore
-  //   lag one frame — invisible, and it means nothing has to hook the end of
-  //   the robot loop.
+  //   register() each eligible robot inside the robot loop. Orders lag one
+  //   frame — invisible, and nothing has to hook the end of the robot loop.
 
-  /** Resolve slots + tokens for every group registered last frame, then start a new frame. */
-  update(nowMs: number): void {
+  /** Resolve slots for every group registered last frame, then start a new frame. */
+  update(_nowMs: number): void {
     // Forget robots that left the fight (died, wandered out, got hacked…).
     for (const [key, m] of this.members) {
       if (m.seen !== this.frame) this.members.delete(key);
@@ -186,7 +184,7 @@ export class SquadCoordinator {
     this.solveId++;
     for (const [id, g] of this.groups) {
       if (g.frame !== this.frame) { this.groups.delete(id); continue; }
-      if (g.members.length > 0) this.solve(g, nowMs);
+      if (g.members.length > 0) this.solve(g);
       g.members.length = 0;
     }
     this.frame++;
@@ -195,36 +193,29 @@ export class SquadCoordinator {
 
   /**
    * An engaged melee robot this frame. `reach` is its strike range; `target`
-   * identifies the player it hunts, at (px, pz) looking along (viewX, viewZ).
-   * Returns its standing order from the last solve, or null if it only just
-   * joined (or just switched to a different player).
+   * identifies the player it hunts, at (px, pz). Returns its standing order
+   * from the last solve, or null if it only just joined (or just switched to a
+   * different player).
    */
-  register(
-    key: object, x: number, z: number, reach: number,
-    target: string, px: number, pz: number, viewX: number, viewZ: number,
-  ): SquadOrder | null {
+  register(key: object, x: number, z: number, reach: number, target: string, px: number, pz: number): SquadOrder | null {
     let g = this.groups.get(target);
     if (!g) {
-      g = { members: [], px, pz, vx: viewX, vz: viewZ, frame: this.frame };
+      g = { members: [], px, pz, frame: this.frame };
       this.groups.set(target, g);
     }
-    g.px = px; g.pz = pz; g.vx = viewX; g.vz = viewZ; g.frame = this.frame;
+    g.px = px; g.pz = pz; g.frame = this.frame;
     let m = this.members.get(key);
     if (!m) {
       m = {
         key, group: target, x, z, bearing: 0, dist: 0, reach, seen: 0, solved: -1,
-        token: false, slot: 0, ring: reach + RING_MARGIN,
-        tokenSince: 0, swings: 0, lastSwingAt: 0, cooldownUntil: 0, waitingSince: -1,
-        strafe: Math.random() < 0.5 ? -1 : 1, strafeFlipAt: 0,
+        slot: 0, ring: strikeDistance(reach), engaged: false,
       };
       this.members.set(key, m);
     } else if (m.group !== target) {
-      // Re-assigned to another player (multiplayer load balancing): its token
-      // and slot belonged to the old squad.
+      // Re-assigned to another player (multiplayer load balancing).
       m.group = target;
-      m.token = false;
       m.solved = -1;
-      m.waitingSince = -1;
+      m.engaged = false;
     }
     m.x = x;
     m.z = z;
@@ -234,29 +225,40 @@ export class SquadCoordinator {
     return m.solved === this.solveId ? m : null;
   }
 
-  /** The robot just started a swing (counts toward handing the token back). */
-  noteSwing(key: object, nowMs: number): void {
-    const m = this.members.get(key);
-    if (!m) return;
-    m.swings++;
-    m.lastSwingAt = nowMs;
-  }
-
-  private solve(g: Group, nowMs: number): void {
+  private solve(g: Group): void {
     const list = g.members;
     const n = list.length;
-    const px = g.px, pz = g.pz;
     const p = this.profile;
-
     for (let i = 0; i < n; i++) {
       const m = list[i];
-      const dx = m.x - px, dz = m.z - pz;
+      const dx = m.x - g.px, dz = m.z - g.pz;
       m.bearing = Math.atan2(dz, dx);
       m.dist = Math.sqrt(dx * dx + dz * dz);
+      m.solved = this.solveId;
     }
-    list.sort(this.byBearing);
+    // ── Ranks: the nearest robots get the close ring, the rest stand behind. ──
+    let ringEst = STRIKE_MAX;
+    for (let i = 0; i < n; i++) ringEst = Math.min(ringEst, strikeDistance(list[i].reach));
+    const capacity = Math.max(3, Math.floor((p.arc * ringEst) / BODY_SPACING));
+    const front = this.front, back = this.back;
+    front.length = 0;
+    back.length = 0;
+    if (n <= capacity) {
+      for (let i = 0; i < n; i++) front.push(list[i]);
+    } else {
+      list.sort(this.byDistance);
+      for (let i = 0; i < n; i++) (i < capacity ? front : back).push(list[i]);
+    }
+    this.assignSlots(front, 0);
+    this.assignSlots(back, RANK_STEP);
+  }
 
-    // ── Surround slots ──
+  /** Evenly spaced bearings over the profile's arc, fitted to where the robots are. */
+  private assignSlots(list: Member[], rankOffset: number): void {
+    const n = list.length;
+    if (n === 0) return;
+    list.sort(this.byBearing);
+    const arc = this.profile.arc;
     // Order is cyclic; start right after the widest empty gap so a partial
     // arc is laid over where the robots actually are.
     let start = 0;
@@ -266,105 +268,61 @@ export class SquadCoordinator {
       const gap = next - list[i].bearing;
       if (gap > widest) { widest = gap; start = (i + 1) % n; }
     }
-    const fullCircle = p.arc >= TAU - 1e-3;
-    const spacing = n === 1 ? 0 : fullCircle ? TAU / n : Math.min(TAU / n, p.arc / (n - 1));
-    // Circular mean of (bearing − i·spacing) → the rotation that moves the
+    const fullCircle = arc >= TAU - 1e-3;
+    const spacing = n === 1 ? 0 : fullCircle ? TAU / n : Math.min(TAU / n, arc / (n - 1));
+    const centreK = fullCircle ? 0 : (n - 1) / 2;
+    // Circular mean of (bearing − k·spacing) → the rotation that moves the
     // squad least to reach evenly spaced slots.
     let sx = 0, sz = 0, prev = list[start].bearing;
     for (let k = 0; k < n; k++) {
-      const m = list[(start + k) % n];
-      let b = m.bearing;
+      let b = list[(start + k) % n].bearing;
       while (b < prev) b += TAU; // unwrap so the run increases
       prev = b;
-      const centred = b - (k - (fullCircle ? 0 : (n - 1) / 2)) * spacing;
+      const centred = b - (k - centreK) * spacing;
       sx += Math.cos(centred);
       sz += Math.sin(centred);
     }
     const base = Math.atan2(sz, sx);
-    // Big crowds don't fit one ring: alternate robots stand a step further out.
-    const perRing = Math.max(3, Math.floor((TAU * 7) / RING_SPACING));
-    const overflow = n > perRing;
     for (let k = 0; k < n; k++) {
       const m = list[(start + k) % n];
-      m.slot = wrapAngle(base + (k - (fullCircle ? 0 : (n - 1) / 2)) * spacing);
-      m.ring = m.reach + RING_MARGIN + (overflow && (k & 1) === 1 ? OVERFLOW_STEP : 0);
-      m.solved = this.solveId;
-      if (nowMs >= m.strafeFlipAt) {
-        m.strafe = -m.strafe;
-        m.strafeFlipAt = nowMs + 1200 + Math.random() * 1600;
-      }
-    }
-
-    // ── Attack tokens ──
-    let holders = 0;
-    for (let i = 0; i < n; i++) {
-      const m = list[i];
-      if (!m.token) continue;
-      const doneSwinging = m.swings >= p.maxSwings && nowMs - m.lastSwingAt > 650;
-      if (nowMs - m.tokenSince > p.holdMs || doneSwinging) {
-        m.token = false;
-        m.cooldownUntil = nowMs + p.cooldownMs;
-        m.waitingSince = nowMs;
-      } else {
-        holders++;
-      }
-    }
-    const vl = Math.hypot(g.vx, g.vz) || 1;
-    const vx = g.vx / vl, vz = g.vz / vl;
-    for (let free = Math.min(p.tokens, n) - holders; free > 0; free--) {
-      let best: Member | null = null;
-      let bestScore = Infinity;
-      for (let i = 0; i < n; i++) {
-        const m = list[i];
-        if (m.token || nowMs < m.cooldownUntil) continue;
-        if (m.waitingSince < 0) m.waitingSince = nowMs;
-        // Outside a ~110° view cone counts as the blind side.
-        const facing = m.dist > 1e-3 ? ((m.x - px) * vx + (m.z - pz) * vz) / m.dist : 1;
-        const blind = facing < 0.57 ? p.blindBonus : 0;
-        const patience = Math.min(5, (nowMs - m.waitingSince) * 0.0012);
-        const score = m.dist - blind - patience;
-        if (score < bestScore) { bestScore = score; best = m; }
-      }
-      if (!best) break;
-      best.token = true;
-      best.tokenSince = nowMs;
-      best.swings = 0;
-      best.waitingSince = -1;
+      m.slot = wrapAngle(base + (k - centreK) * spacing);
+      m.ring = strikeDistance(m.reach) + rankOffset;
     }
   }
 
   /**
-   * Where a WAITING robot should head this frame: around the ring toward its
-   * slot (never through the player), with a side-step feint once it's there.
-   * Returns the speed factor (stalking is slower than charging).
+   * Steering for a robot this frame. Writes its target into `out` and returns
+   * the speed factor — 0 means "you're there: stand your ground and fight".
+   * Robots spiral in toward their slot (coming round the sides rather than
+   * through the player); once planted they hold until the player has really
+   * moved away or the crowd has reshuffled them to a different side.
    */
-  stalkTarget(
-    order: SquadOrder, ex: number, ez: number, px: number, pz: number,
-    out: { x: number; y: number; z: number },
-  ): number {
+  approach(order: SquadOrder, ex: number, ez: number, px: number, pz: number,
+    out: { x: number; y: number; z: number }): number {
     const m = order as Member;
-    const bearing = Math.atan2(ez - pz, ex - px);
+    const dx = ex - px, dz = ez - pz;
+    const dist = Math.hypot(dx, dz);
+    const bearing = Math.atan2(dz, dx);
     let delta = wrapAngle(m.slot - bearing);
-    if (delta > MAX_ORBIT_STEP) delta = MAX_ORBIT_STEP;
-    else if (delta < -MAX_ORBIT_STEP) delta = -MAX_ORBIT_STEP;
-    const settled = Math.abs(delta) < 0.25;
-    const tb = bearing + delta + (settled ? m.strafe * 0.3 : 0);
-    out.x = px + Math.cos(tb) * m.ring;
-    out.z = pz + Math.sin(tb) * m.ring;
-    const dist = Math.hypot(ex - px, ez - pz);
-    // Prowling pace on the ring; full pace while still getting there.
-    return Math.abs(dist - m.ring) < 1.6 ? (settled ? 0.5 : 0.75) : 1;
-  }
-
-  /**
-   * Where a STRIKER should head: straight in onto the player from the side it
-   * is already on (tokens favour the blind side, so that IS the attack angle),
-   * stopping just short so it doesn't shove through the player.
-   */
-  strikeTarget(ex: number, ez: number, px: number, pz: number, out: { x: number; y: number; z: number }): void {
-    const b = Math.atan2(ez - pz, ex - px);
-    out.x = px + Math.cos(b) * 0.9;
-    out.z = pz + Math.sin(b) * 0.9;
+    if (m.engaged) {
+      // A planted robot must always be able to HIT: it re-closes as soon as the
+      // player drifts toward the edge of its reach (second-rank robots, which
+      // stand beyond reach by design, hold unless the player moves off).
+      const release = Math.max(m.ring + 0.25, m.reach * RELEASE_REACH);
+      if (dist > release || Math.abs(delta) > RELEASE_ANGLE) m.engaged = false;
+      else return 0;
+    }
+    if (dist <= m.ring + ARRIVE_DIST && Math.abs(delta) < ARRIVE_ANGLE) {
+      m.engaged = true;
+      return 0;
+    }
+    if (delta > MAX_SWING) delta = MAX_SWING;
+    else if (delta < -MAX_SWING) delta = -MAX_SWING;
+    // Spiral in: the target radius shrinks with distance, never a fixed orbit.
+    const r = Math.max(m.ring, dist * 0.6);
+    out.x = px + Math.cos(bearing + delta) * r;
+    out.z = pz + Math.sin(bearing + delta) * r;
+    return 1;
   }
 
   // ── Danger awareness ──────────────────────────────────────────────────────
@@ -394,8 +352,7 @@ export class SquadCoordinator {
     let bestPen = 0;
     for (let i = 0; i < this.dangerCount; i++) {
       const d = this.dangers[i];
-      const dist = Math.hypot(x - d.x, z - d.z);
-      const pen = d.r - dist;
+      const pen = d.r - Math.hypot(x - d.x, z - d.z);
       if (pen > bestPen) { bestPen = pen; best = d; }
     }
     if (!best) return false;

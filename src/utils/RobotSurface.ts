@@ -47,6 +47,7 @@
  */
 import * as THREE from 'three';
 import { bakeCanvas, bakeTex, heightToNormal, makeCavityAO, grain, mottle, scratches, slats, rivet, surfaceSupersample } from './ProceduralSurface';
+import { injectWeatherCoat, coatKey } from './WeatherCoat';
 
 /**
  * Which surface a part is made of.
@@ -599,7 +600,14 @@ const NORMAL_SCALE: Record<RobotSurfaceKind, THREE.Vector2> = {
 // material in the game. See the header note: splitting this is how you get a
 // mid-fight compile stall.
 const _CAVITY_AO = makeCavityAO(0.34);
-const _CACHE_KEY = () => 'robot_armour_v1';
+// The map's weather coat (rain / dust / snow / ash / spores / wisps) rides
+// the SAME program (Medium+; see WeatherCoat.ts) — the key carries the run's
+// coat, so it is still exactly one armour program.
+const _ARMOUR_OBC = (shader: Parameters<typeof injectWeatherCoat>[0]) => {
+  _CAVITY_AO(shader);
+  injectWeatherCoat(shader, { space: 'world' });
+};
+const _CACHE_KEY = () => 'robot_armour_v1' + coatKey();
 
 /**
  * Attach an armour surface to an already-built MeshStandardMaterial.
@@ -624,7 +632,7 @@ export function applyRobotSurface(
   material.normalMap = maps.normal;
   material.normalScale = NORMAL_SCALE[kind];
   if (emissiveTextured) material.emissiveMap = maps.albedo;
-  material.onBeforeCompile = _CAVITY_AO;
+  material.onBeforeCompile = _ARMOUR_OBC;
   material.customProgramCacheKey = _CACHE_KEY;
   material.needsUpdate = true;
   return material;

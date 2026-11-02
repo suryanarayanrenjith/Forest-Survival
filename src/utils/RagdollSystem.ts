@@ -2,7 +2,7 @@ import * as THREE from 'three';
 // Types only — erased at build time. The engine is loaded lazily by the
 // shared PhysicsWorld, so the physics WASM never touches the menu.
 import type * as RAPIER from '@dimforge/rapier3d-compat';
-import { GROUP_DEBRIS, GROUP_RAGDOLL, GROUP_THROWN, GROUP_WORLD, groups, type PhysicsWorld } from './PhysicsWorld';
+import { GROUP_DEBRIS, GROUP_PLAYER, GROUP_RAGDOLL, GROUP_THROWN, GROUP_WORLD, groups, type CorpseTag, type PhysicsWorld } from './PhysicsWorld';
 
 /**
  * RagdollSystem — engine-grade robot-death ragdolls on the shared Rapier world.
@@ -55,7 +55,20 @@ interface Articulated {
 }
 
 /** Ragdoll parts hit the world, throwables and debris — never another corpse (no tangles). */
-const RAGDOLL_GROUPS = groups(GROUP_RAGDOLL, GROUP_WORLD | GROUP_THROWN | GROUP_DEBRIS);
+// GROUP_PLAYER is in the filter so PhysicsWorld.corpseBlockers' probe finds
+// them; the players' kinematic capsules don't list RAGDOLL, so the actual
+// shove is the WEIGHTED one (an infinite-mass contact moved them like paper).
+const RAGDOLL_GROUPS = groups(GROUP_RAGDOLL, GROUP_WORLD | GROUP_THROWN | GROUP_DEBRIS | GROUP_PLAYER);
+
+// Dead robots are dense metal: these densities × CORPSE_KG_PER_MASS put a
+// standard chassis around 340 kg, a scout ~170 kg and a tank hull ~1.1 t —
+// heavy against the loose gibs and grenades that hit them, and (through the
+// weighted shove) against the player leaning on them.
+const CHASSIS_DENSITY = 3.2;
+const HEAD_DENSITY = 2.2;
+const HIP_DENSITY = 3.0;
+const LIMB_DENSITY = 2.6;
+const CAPSULE_DENSITY = 7.0; // the one-body fallback carries the limbs' mass too
 
 export class RagdollSystem {
   private readonly physics: PhysicsWorld;
@@ -117,8 +130,10 @@ export class RagdollSystem {
     const colliderDesc = RAPIER.ColliderDesc.capsule(halfHeight, radius)
       .setRestitution(0.32)
       .setFriction(0.8)
-      .setDensity(1.1);
+      .setDensity(CAPSULE_DENSITY)
+      .setCollisionGroups(RAGDOLL_GROUPS);
     this.physics.world!.createCollider(colliderDesc, rb);
+    rb.userData = { bodies: [rb], kg: 0, stamp: 0 } satisfies CorpseTag;
 
     const id = this.nextId++;
     this.bodies.set(id, rb);
@@ -160,9 +175,9 @@ export class RagdollSystem {
         .setTranslation(ox * k, oy * k, oz * k)
         .setRestitution(0.15).setFriction(0.9).setDensity(density)
         .setCollisionGroups(RAGDOLL_GROUPS), torso);
-    box(0.5, 0.75, 0.3, 0, 0.75, 0, 1.3);
-    box(0.4, 0.4, 0.4, 0, 1.9, 0, 0.9);
-    box(0.46, 0.2, 0.28, 0, -0.05, 0, 1.2);
+    box(0.5, 0.75, 0.3, 0, 0.75, 0, CHASSIS_DENSITY);
+    box(0.4, 0.4, 0.4, 0, 1.9, 0, HEAD_DENSITY);
+    box(0.46, 0.2, 0.28, 0, -0.05, 0, HIP_DENSITY);
 
     const bodies: RAPIER.RigidBody[] = [];
     const joints: RAPIER.ImpulseJoint[] = [];
@@ -179,7 +194,7 @@ export class RagdollSystem {
       const half = Math.max(0.01, (limb.length / 2 - limb.radius)) * k;
       world.createCollider(RAPIER.ColliderDesc.capsule(half, limb.radius * k)
         .setTranslation(0, -limb.length / 2 * k, 0)
-        .setRestitution(0.1).setFriction(0.9).setDensity(1.0)
+        .setRestitution(0.1).setFriction(0.9).setDensity(LIMB_DENSITY)
         .setCollisionGroups(RAGDOLL_GROUPS), rb);
       const parent = limb.parent < 0 ? torso : bodies[limb.parent];
       const params = RAPIER.JointData.revolute(
@@ -193,6 +208,10 @@ export class RagdollSystem {
       bodies.push(rb);
       joints.push(joint);
     }
+
+    // One tag on every body: a shove moves the whole wreck by its whole mass.
+    const tag: CorpseTag = { bodies: [torso, ...bodies], kg: 0, stamp: 0 };
+    for (const b of tag.bodies) b.userData = tag;
 
     const id = this.nextId++;
     this.articulated.set(id, { torso, limbs: bodies, joints });

@@ -19,7 +19,10 @@ self.onmessage = async (e: MessageEvent<GroundJob>) => {
   try {
     ready ??= instantiateBakery();
     const data = runGroundDetail(await ready, kind, scale);
-    self.postMessage({ id, data }, { transfer: [data.buffer] });
+    // The transfer-LIST form: every engine with workers takes it (the options
+    // object form is newer). `self` is typed as Window by the DOM lib.
+    (self as unknown as { postMessage(msg: unknown, transfer: Transferable[]): void })
+      .postMessage({ id, data }, [data.buffer]);
   } catch (err) {
     self.postMessage({ id, error: String(err) });
   }

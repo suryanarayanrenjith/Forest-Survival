@@ -27,6 +27,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { heightToNormal } from './ProceduralSurface';
+import { injectWeatherCoat, coatKey } from './WeatherCoat';
 import type { ThrowableKind } from './Throwables';
 import type { GunKey } from './AmmoSystem';
 
@@ -1107,6 +1108,9 @@ function buildAtlas(): THREE.MeshStandardMaterial {
     envMapIntensity: 1.05,
   });
   m.name = 'itemAtlas';
+  // Pickups, crates and grenades take the weather coat too (Medium+, one program).
+  m.onBeforeCompile = (shader) => injectWeatherCoat(shader, { space: 'world' });
+  m.customProgramCacheKey = () => 'itemAtlas' + coatKey();
   return m;
 }
 
