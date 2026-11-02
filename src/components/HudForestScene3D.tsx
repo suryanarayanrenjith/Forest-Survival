@@ -24,6 +24,7 @@ const HudForestScene3D = () => {
     } catch {
       return; // CSS gradient fallback shows through the transparent canvas
     }
+    renderer.debug.checkShaderErrors = import.meta.env.DEV; // dev-only driver query + info log
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;

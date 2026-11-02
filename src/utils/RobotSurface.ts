@@ -46,7 +46,7 @@
  *    when the emissive term — not the sun — is what's actually lighting them.
  */
 import * as THREE from 'three';
-import { bakeCanvas, bakeTex, heightToNormal, makeCavityAO, grain, mottle, scratches, slats, rivet } from './ProceduralSurface';
+import { bakeCanvas, bakeTex, heightToNormal, makeCavityAO, grain, mottle, scratches, slats, rivet, surfaceSupersample } from './ProceduralSurface';
 
 /**
  * Which surface a part is made of.
@@ -84,7 +84,13 @@ export interface SurfaceMaps {
 
 /** 512 keeps the fastener rims and seam edges crisp on a torso filling the
  *  screen during a lunge. The Sobel needs the headroom too — at 256 the normal
- *  comes out mushy and the panels stop reading as bevelled. */
+ *  comes out mushy and the panels stop reading as bevelled.
+ *
+ *  On High / Ultra the NORMAL map is additionally supersampled to 1024²
+ *  (ProceduralSurface.surfaceSupersample): the same painted height field at 4×
+ *  the texels, so bevels, seams and rivet rims stay sharp instead of
+ *  stair-stepping up close. Albedo and roughness stay at 512 — they are
+ *  near-flat tone maps, and the relief is what the eye reads as detail. */
 const TEX_SIZE = 512;
 
 // ── PAINTERS ─────────────────────────────────────────────────────────────
@@ -546,23 +552,29 @@ function weave(ctx: CanvasRenderingContext2D, s: number, low: number, high: numb
   }
 }
 
-const _cache = new Map<RobotSurfaceKind, SurfaceMaps>();
+/** Keyed by kind AND normal-map supersampling, so a run on a different
+ *  graphics tier never picks up the other tier's textures. */
+const _cache = new Map<string, SurfaceMaps>();
 
-/** Bake (once) and share a surface set. */
+/** Bake (once per tier) and share a surface set. */
 export function getRobotSurface(kind: RobotSurfaceKind): SurfaceMaps {
-  const hit = _cache.get(kind);
+  const ss = surfaceSupersample();
+  const key = `${kind}@${ss}`;
+  const hit = _cache.get(key);
   if (hit) return hit;
   const spec = SPECS[kind];
   const rep = spec.repeat ?? 1;
   const maps: SurfaceMaps = {
     albedo: bakeTex(TEX_SIZE, rep, true, spec.albedo),
     rough: bakeTex(TEX_SIZE, rep, false, spec.rough),
-    normal: heightToNormal(bakeCanvas(TEX_SIZE, spec.height), spec.strength),
+    // Strength is per TEXEL: a supersampled height field has `ss`× gentler
+    // per-texel slopes, so scale it back up to keep the same relief.
+    normal: heightToNormal(bakeCanvas(TEX_SIZE, spec.height, ss, true), spec.strength * ss),
   };
   // heightToNormal leaves the normal at repeat (1,1) — match it to the others
   // or the bumps drift off the panel lines they belong to.
   maps.normal.repeat.set(rep, rep);
-  _cache.set(kind, maps);
+  _cache.set(key, maps);
   return maps;
 }
 

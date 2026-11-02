@@ -130,14 +130,28 @@ void main() {
 
 const LUMA = 'const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);';
 
+// NaN/Inf test on the BITS (exponent all ones). isnan()/isinf() must not be
+// used: the D3D11 HLSL compiler ANGLE uses on Windows assumes floats are never
+// NaN and folds them away (warning X3577) — so there the guard silently did
+// nothing. A bit test can't be optimised out. (GLSL ES 3.00 / WebGL 2.)
+const NONFINITE_GLSL = /* glsl */ `
+bool nonFinite(vec3 c) {
+  return any(equal(floatBitsToUint(c) & uvec3(0x7f800000u), uvec3(0x7f800000u)));
+}
+bool nonFinite(vec4 c) {
+  return any(equal(floatBitsToUint(c) & uvec4(0x7f800000u), uvec4(0x7f800000u)));
+}
+`;
+
 // One NaN/Inf or negative pixel from any shader would otherwise smear across
 // the whole bloom chain and the volumetric history.
 const SANITIZE_GLSL = /* glsl */ `
+${NONFINITE_GLSL}
 vec3 sanitize(vec3 c) {
-  return (any(isnan(c)) || any(isinf(c))) ? vec3(0.0) : clamp(c, vec3(0.0), vec3(6e4));
+  return nonFinite(c) ? vec3(0.0) : clamp(c, vec3(0.0), vec3(6e4));
 }
 vec4 sanitize(vec4 c) {
-  return (any(isnan(c)) || any(isinf(c))) ? vec4(0.0, 0.0, 0.0, 1.0) : clamp(c, vec4(0.0), vec4(6e4));
+  return nonFinite(c) ? vec4(0.0, 0.0, 0.0, 1.0) : clamp(c, vec4(0.0), vec4(6e4));
 }
 `;
 
@@ -337,6 +351,7 @@ uniform float uMaxDist;
 uniform float uReset;
 varying vec2 vUv;
 ${VIEW_RAY_GLSL}
+${NONFINITE_GLSL}
 void main() {
   vec4 center = texture2D(tCurrent, vUv);
   vec4 mn = center;
@@ -370,10 +385,10 @@ void main() {
   vec2 prevUv = prevClip.xy / max(prevClip.w, 1e-4) * 0.5 + 0.5;
   float valid = (uReset < 0.5 && prevClip.w > 0.0 && prevUv.x > 0.0 && prevUv.x < 1.0 && prevUv.y > 0.0 && prevUv.y < 1.0) ? 1.0 : 0.0;
   vec4 hist = texture2D(tHistory, prevUv);
-  if (any(isnan(hist)) || any(isinf(hist))) valid = 0.0;
+  if (nonFinite(hist)) valid = 0.0;
   hist = clamp(hist, mn, mx);
   vec4 outV = mix(cur, hist, 0.88 * valid);
-  gl_FragColor = (any(isnan(outV)) || any(isinf(outV))) ? vec4(0.0, 0.0, 0.0, 1.0) : outV;
+  gl_FragColor = nonFinite(outV) ? vec4(0.0, 0.0, 0.0, 1.0) : outV;
 }
 `;
 
@@ -1619,6 +1634,16 @@ export class PostProcessingPipeline {
   }
 
   /**
+   * The linear-HDR target the scene is drawn into. Bind it while pre-compiling
+   * SCENE materials: a program's key includes the bound target's colour space,
+   * so a compile against the sRGB canvas builds variants this pipeline never
+   * uses (and the real ones would link on the first composed frame).
+   */
+  get sceneRenderTarget(): THREE.WebGLRenderTarget {
+    return this.sceneTarget;
+  }
+
+  /**
    * Issue the compile of EVERY post program at once and resolve when the
    * driver has linked them all. With KHR_parallel_shader_compile the driver
    * builds them on its own threads, so calling this at the start of the
@@ -1674,16 +1699,12 @@ export class PostProcessingPipeline {
       this.quad.material = prevMaterial;
       r.setRenderTarget(prevTarget);
     }
-    const t0 = performance.now();
     return new Promise<void>((resolve) => {
       const check = () => {
         pending.forEach((m) => {
           const program = (r.properties.get(m) as { currentProgram?: { isReady: () => boolean } }).currentProgram;
           // A missing program (material disposed mid-compile) is not worth waiting on.
-          if (!program || program.isReady()) {
-            pending.delete(m);
-            if (import.meta.env.DEV) console.log(`[Post] ${m.name || m.type} ready after ${Math.round(performance.now() - t0)} ms`);
-          }
+          if (!program || program.isReady()) pending.delete(m);
         });
         if (pending.size === 0) resolve();
         else window.setTimeout(check, 16);

@@ -40,7 +40,9 @@ import { disposeNoiseTextures } from './utils/NoiseTextures';
 import { BulletDecalSystem } from './utils/BulletDecals';
 import { createAtmosphericHazeMaterial, createSkyDomeMaterial, updateShaderTime } from './utils/Shaders';
 import { getMapConfig, getRandomMap, DEFAULT_MAP, type MapConfig, type MapType } from './utils/MapSystem';
-import { applyGroundTerrainShader, createTerrainSeed, createTerrainUniforms, disposeGroundDetailTextures, resolveTerrainProfile, terrainQualityFor, terrainSegments } from './utils/TerrainSystem';
+import { applyGroundTerrainShader, createTerrainSeed, createTerrainUniforms, disposeGroundDetailTextures, resolveTerrainProfile, setGroundDetailScale, terrainQualityFor, terrainSegments } from './utils/TerrainSystem';
+import { setSurfaceSupersample } from './utils/ProceduralSurface';
+import { loadBakery } from './wasm/bakery';
 import { TerrainInstancer } from './utils/TerrainInstancer';
 import { getHDRIEnvironmentIntensity, getHDRIEnvironmentProfile, loadHDRIEnvironment, type HDRIEnvironmentProfile } from './utils/HDRIEnvironment';
 import { MultiplayerManager, type PlayerData as MpPlayerData, type NetworkMessage, type EnemyWire } from './utils/MultiplayerManager';
@@ -78,6 +80,8 @@ import ComboDisplay from './components/ComboDisplay';
 import { WEAPONS, type Enemy, type Bullet, type PowerUp, type TerrainObject, type HazardKind, type Keys, type GameState } from './types/game';
 import { AdaptiveDifficultySystem } from './utils/AdaptiveDifficultySystem';
 import { TacticalDirector } from './utils/TacticalDirector';
+import { SquadCoordinator, SQUAD_ENGAGE_RADIUS, leadAim, type SquadOrder } from './utils/SquadCoordinator';
+import { RemotePlayerTactics } from './utils/RemotePlayerTactics';
 import { SmartSkillTreeSystem, type Skill, type PlayStyle } from './utils/SmartSkillTreeSystem';
 import { TutorialSystem, type TutorialStep } from './utils/TutorialSystem';
 import { smartEnemyManager, ENEMY_SCALE, ENEMY_SPAWN_CLEARANCE, type EnemyType as PooledEnemyType } from './utils/SmartEnemyManager';
@@ -134,13 +138,18 @@ import { useMutation, useQuery } from 'convex/react';
 import { useConvexAuth } from '@convex-dev/auth/react';
 import { api } from '../convex/_generated/api';
 import { usePlayerData, setPlayerStatsPaused } from './hooks/usePlayerData';
-import { useDeviceInfo } from './hooks/useDeviceInfo';
+import { detectIsTouch, useDeviceInfo } from './hooks/useDeviceInfo';
 import { touchControls } from './utils/touchControls';
 import { haptic } from './utils/haptics';
 import { acquireWakeLock, releaseWakeLock, refreshWakeLock } from './utils/wakeLock';
 import TouchControls from './components/TouchControls';
 import OrientationGate from './components/OrientationGate';
 import MobileNotice from './components/MobileNotice';
+
+// WebAssembly bake kernels (textures + audio generated at load). Fetched the
+// moment the game code loads — ~28 KB, so it is ready long before the first
+// scene bakes anything; until then (or if it can't load) the JS bakers run.
+void loadBakery();
 
 /**
  * Quick WebGL2 availability check. We do this BEFORE the scene useEffect
@@ -337,6 +346,11 @@ const ForestSurvivalGame = () => {
   const [showClassicMenu, setShowClassicMenu] = useState(false);
   const [showTutorialMenu, setShowTutorialMenu] = useState(false);
   const [gameStarted, setGameStarted] = useState(false);
+  // Scene-build arming (see the effect just before the scene effect): the id
+  // of the latest requested run, and the id that has been confirmed one frame
+  // later — after the loader has painted.
+  const runRequestRef = useRef(0);
+  const [armedRun, setArmedRun] = useState(0);
 
   // A run snapshots the server's current daily total before it begins adding
   // local events. Without this baseline, two shorter runs each reporting (for
@@ -1164,8 +1178,25 @@ const ForestSurvivalGame = () => {
     }
   }, [multiplayerGameOver, multiplayerManager, multiplayerWinner, isAuthenticated, submitMultiplayerResult]);
 
+  // ── ARM THE SCENE BUILD ONE FRAME LATE ─────────────────────────────────
+  // Building the scene is a multi-second synchronous job. A start / restart
+  // comes from a click, and React flushes a click's effects synchronously — so
+  // the build used to run INSIDE the click (Chrome: "'click' handler took
+  // 1947ms"), freezing the menu before the loading screen could even paint.
+  // Each (re)start now records a new run id here and confirms it after the
+  // next paint; the scene effect below only builds a confirmed run. Teardown
+  // of the previous run still happens immediately (that effect's deps change
+  // in the same commit) — only the BUILD waits a frame.
   useEffect(() => {
     if (!gameStarted) return;
+    const id = ++runRequestRef.current;
+    let timer = 0;
+    const raf = requestAnimationFrame(() => { timer = window.setTimeout(() => setArmedRun(id), 0); });
+    return () => { cancelAnimationFrame(raf); window.clearTimeout(timer); };
+  }, [gameStarted, gameMode, classicDifficulty, classicTimeOfDay, selectedMap, multiplayerManager, gameRestartKey]);
+
+  useEffect(() => {
+    if (!gameStarted || armedRun !== runRequestRef.current) return;
 
     // ── WebGL availability sentinel ───────────────────────────────────
     // If the browser can't provide WebGL2, three.js's renderer will
@@ -1338,6 +1369,7 @@ const ForestSurvivalGame = () => {
     const mpTgtY: number[] = [];
     const mpTgtZ: number[] = [];
     const mpTgtCount: number[] = [];
+    const mpTgtYaw: number[] = [];   // each player's view yaw (YXZ euler .y)
     const mpTgtIndex = new Map<string, number>();
     let mpDesiredCap = 0;
     const _focusVec = new THREE.Vector3();
@@ -1346,10 +1378,10 @@ const ForestSurvivalGame = () => {
     const _hackFocus = new THREE.Vector3();
     const _hackSparkDir = new THREE.Vector3();
     const TARGET_EVAL_MS = 2000; // sticky-target re-evaluation cadence
-    const mpAddTarget = (id: string, x: number, y: number, z: number) => {
+    const mpAddTarget = (id: string, x: number, y: number, z: number, yaw: number) => {
       const idx = mpTgtIds.length;
       mpTgtIds.push(id);
-      mpTgtX[idx] = x; mpTgtY[idx] = y; mpTgtZ[idx] = z; mpTgtCount[idx] = 0;
+      mpTgtX[idx] = x; mpTgtY[idx] = y; mpTgtZ[idx] = z; mpTgtCount[idx] = 0; mpTgtYaw[idx] = yaw;
       mpTgtIndex.set(id, idx);
     };
     // Nearest target that's still under the fair cap; falls back to the
@@ -1472,10 +1504,15 @@ const ForestSurvivalGame = () => {
     // The swarm-wide "brain over the brains": it reads HOW the player is playing
     // (camping, kiting, sniping at range, brawling) and re-tunes the entire enemy
     // squad's approach each tick to counter it — flanking a camper, cutting off a
-    // kiter, rushing a sniper. Solo only (in MP enemies serve many players, so it
-    // stays neutral). Its directive flows into every enemy's makeDecision().
+    // kiter, rushing a sniper. Its directive flows into every enemy.s
+    // makeDecision(). Runs wherever robots are simulated: solo and the
+    // multiplayer HOST (guests only mirror the host's robots). This director
+    // reads the LOCAL player; in multiplayer each remote player gets their own
+    // (RemotePlayerTactics, below) and a robot follows its target's directive.
     const tacticalDirector = new TacticalDirector(classicDifficulty);
-    const tacticalActive = !isMultiplayer; // gate the whole feature to solo
+    const tacticalActive = !isMpGuest;
+    const remoteTactics = isMpHost ? new RemotePlayerTactics(classicDifficulty) : null;
+    const _remoteVel = new THREE.Vector3();
     let lastTacticalUpdateMs = performance.now();
     let lastTacticalStance = tacticalDirector.getStance();
     let nextTacticalCalloutAt = 0; // ms gate so the "swarm adapts" note stays rare
@@ -1498,6 +1535,21 @@ const ForestSurvivalGame = () => {
 
     // Tutorial mode: force tutorial on + reduce difficulty for learning
     const isTutorialMode = gameMode === 'tutorial';
+    // ── SQUAD COORDINATOR (solo, not the tutorial) ───────────────────────────
+    // Surround slots + attack tokens for the engaged melee robots, grenade
+    // awareness and predictive aim for shooters — see SquadCoordinator.ts.
+    // Like the TacticalDirector it runs in solo and on the multiplayer host,
+    // where robots are grouped by the player they hunt.
+    const squad = tacticalActive && !isTutorialMode ? new SquadCoordinator(classicDifficulty) : null;
+    /** Squad group of the robots hunting the LOCAL player. */
+    const LOCAL_SQUAD = '__local';
+    // Robots that fight in the coordinated melee ring. Bosses, elites, the
+    // Revenant (blink/shield) and Leapers (pounce) keep their own engagement.
+    const SQUAD_MELEE = new Set<PooledEnemyType>(['normal', 'fast', 'tank', 'bulwark', 'splitter']);
+    // A robot the player walks right into defends itself, token or not.
+    const SQUAD_POINT_BLANK = 3.0;
+    const _squadSeek = new THREE.Vector3();
+    const _aimLead = { x: 0, z: 0 };
 
     // ── GUIDED-TUTORIAL CAPABILITY LADDER ────────────────────────────────
     // The tutorial teaches one control at a time, so everything it hasn't
@@ -1705,6 +1757,15 @@ const ForestSurvivalGame = () => {
     const graphicsQuality = gameSettingsManager.getGraphicsQuality();
     // Pickup / grenade / airdrop atlas: full 2048² print on Medium and up.
     setItemAtlasQuality(graphicsPreset.pixelRatio > 0.6 && graphicsPreset.shadowsEnabled);
+    // Supersampled procedural surfaces (High / Ultra on desktop): 2× texel
+    // density for weapon finishes, robot armour normal maps and the ground
+    // detail tile — same artwork, sharper up close. Paid for by the WASM
+    // bakery (it only applies when that loaded), and kept off touch devices,
+    // where the extra ~60 MB of texture memory is the scarcer resource.
+    const supersampleSurfaces = graphicsPreset.pixelRatio >= 1
+      && graphicsPreset.postProcessing && graphicsPreset.shadowsEnabled && !detectIsTouch();
+    setSurfaceSupersample(supersampleSurfaces ? 2 : 1);
+    setGroundDetailScale(supersampleSurfaces ? 2 : 1);
     // "Low tier" = the performance path: shadow-less / post-less, skipping the
     // pricier cosmetic extras (atmospheric haze sphere, gun fill-lights) and
     // using the cheap pixelated upscale + low-detail sky. Derived from the
@@ -1759,6 +1820,10 @@ const ForestSurvivalGame = () => {
       // standard 24-bit depth precision, so the output is identical.
       logarithmicDepthBuffer: false,
     });
+    // Shader compile/link error checking is a DEV aid: in production it costs a
+    // synchronous driver query per program and prints the driver's info log
+    // (three.js recommends turning it off for release builds).
+    renderer.debug.checkShaderErrors = import.meta.env.DEV;
     renderer.setSize(renderWidth, renderHeight, false);
     renderer.setPixelRatio(1); // Fixed at 1, we handle scaling via renderWidth/Height
     renderer.shadowMap.enabled = graphicsPreset.shadowsEnabled;
@@ -10297,6 +10362,8 @@ const ForestSurvivalGame = () => {
       // scoreboard, combo and kill feed update for the player who earned it.
       const localId = mp ? mp.getLocalPlayer().id : null;
       const localGetsCredit = !isMultiplayer || killerId === undefined || killerId === localId;
+      // A guest's kill: its distance is that guest's brawler-vs-sniper read.
+      if (!localGetsCredit && killerId) remoteTactics?.noteKill(killerId, enemy.mesh.position.x, enemy.mesh.position.z);
 
       if (localGetsCredit) {
         // Difficulty-weighted score × Run-Modifier score multiplier (the
@@ -11350,6 +11417,8 @@ const ForestSurvivalGame = () => {
         // hit can't bypass it and one-shot the Overlord.
         e.health -= capBossHit(e, m.damage * playerBallisticsMult());
         e.damageFlashTime = m.isCritical ? 0.5 : 0.3;
+        // That guest is actively fighting — feeds their tactical read.
+        remoteTactics?.noteShot(m.shooterId, performance.now());
         if (e.health <= 0) handleEnemyKilled(e, m.isCritical, m.shooterId);
       }));
 
@@ -14505,9 +14574,12 @@ const ForestSurvivalGame = () => {
         // level too, so a dominating player gets both harder stats AND smarter tactics.
         if (isAdaptiveMode) {
           const lvl = adaptiveDifficulty.getDifficulty().level;
-          tacticalDirector.setDifficulty(lvl >= 70 ? 'hard' : lvl >= 45 ? 'medium' : 'easy');
+          const tier = lvl >= 70 ? 'hard' : lvl >= 45 ? 'medium' : 'easy';
+          tacticalDirector.setDifficulty(tier);
+          remoteTactics?.setDifficulty(tier);
         }
         tacticalDirector.update(nowT, adaptiveDifficulty.getMetrics().accuracyRate, dtT);
+        remoteTactics?.update(nowT, dtT);
         const stance = tacticalDirector.getStance();
         if (stance !== lastTacticalStance && stance !== 'hunting' && nowT >= nextTacticalCalloutAt && !isGameOver && !paused) {
           lastTacticalStance = stance;
@@ -17416,10 +17488,14 @@ const ForestSurvivalGame = () => {
         mpTgtIndex.clear();
         const localPlayer = mp.getLocalPlayer();
         if (localPlayer.isAlive) {
-          mpAddTarget(localPlayer.id, camera.position.x, camera.position.y, camera.position.z);
+          mpAddTarget(localPlayer.id, camera.position.x, camera.position.y, camera.position.z, euler.y);
         }
+        const tacticsNow = performance.now();
         mp.getRemotePlayers().forEach((p) => {
-          if (p.isAlive) mpAddTarget(p.id, p.position.x, p.position.y, p.position.z);
+          if (!p.isAlive) return;
+          mpAddTarget(p.id, p.position.x, p.position.y, p.position.z, p.rotation.y);
+          // Per-player tactical read + velocity estimate from the synced stream.
+          remoteTactics?.track(p.id, p.position.x, p.position.z, tacticsNow, delta);
         });
         let livingEnemies = 0;
         for (let e = 0; e < enemies.length; e++) {
@@ -17442,6 +17518,22 @@ const ForestSurvivalGame = () => {
       camera.getWorldDirection(_allyEscort);
       const escortFx = _allyEscort.x, escortFz = _allyEscort.z;
       const escortLen = Math.hypot(escortFx, escortFz) || 1;
+
+      // Squad: resolve last frame's slots/tokens (per hunted player), then
+      // publish this frame's live explosives for danger awareness. A frag
+      // counts once it has hit the ground, C4 once it has stuck — each only
+      // after the difficulty's reaction delay.
+      if (squad) {
+        squad.update(frameNowMs);
+        for (let g = 0; g < grenadeSystem.live.length; g++) {
+          const gr = grenadeSystem.live[g];
+          if (gr.fuse <= 0 || (gr.kind !== 'frag' && gr.kind !== 'sticky')) continue;
+          const age = THROWABLES[gr.kind].fuse - gr.fuse;
+          const landed = gr.kind === 'frag' ? (gr.resting || gr.bounces > 0) : gr.stuck;
+          if (!landed || age < squad.dangerReact + (gr.kind === 'frag' ? 0.25 : 0)) continue;
+          squad.addDanger(gr.pos.x, gr.pos.z, (gr.kind === 'frag' ? FRAG_RADIUS : STICKY_RADIUS) * 0.95);
+        }
+      }
 
       for (let i = enemies.length - 1; i >= 0; i--) {
         const enemy = enemies[i];
@@ -17822,6 +17914,8 @@ const ForestSurvivalGame = () => {
         let focusPos: THREE.Vector3 = camera.position;
         let focusVel: THREE.Vector3 = playerVelocity;
         let focusPlayerId: string | null = null;
+        // The hunted player's horizontal view direction (blind-side reads).
+        let focusViewX = escortFx, focusViewZ = escortFz;
         if (isMpHost && mp && mpTgtIds.length > 0 && !enemy.hijacked) {
           let tIdx = enemy.targetPlayerId !== undefined ? (mpTgtIndex.get(enemy.targetPlayerId) ?? -1) : -1;
           if (tIdx === -1) {
@@ -17842,7 +17936,14 @@ const ForestSurvivalGame = () => {
             enemy.nextTargetEvalAt = frameNowMs + TARGET_EVAL_MS + Math.random() * 700;
           }
           focusPos = _focusVec.set(mpTgtX[tIdx], mpTgtY[tIdx], mpTgtZ[tIdx]);
-          if (mpTgtIds[tIdx] !== mp.getLocalPlayer().id) { focusPlayerId = mpTgtIds[tIdx]; focusVel = _zeroVel; }
+          if (mpTgtIds[tIdx] !== mp.getLocalPlayer().id) {
+            focusPlayerId = mpTgtIds[tIdx];
+            // Remote players are led / intercepted like the local one: their
+            // velocity is estimated from the synced position stream.
+            focusVel = remoteTactics ? remoteTactics.velocity(focusPlayerId, _remoteVel) : _zeroVel;
+            focusViewX = -Math.sin(mpTgtYaw[tIdx]);
+            focusViewZ = -Math.cos(mpTgtYaw[tIdx]);
+          }
         }
 
         // ── HACK OVERRIDE ──────────────────────────────────────────────────
@@ -17976,6 +18077,15 @@ const ForestSurvivalGame = () => {
 
         // Performance optimization: Skip AI update for distant enemies
         let distance = enemy.mesh.position.distanceTo(focusPos);
+        // Squad standing order (null = not in the coordinated melee ring) and
+        // whether this robot is scrambling clear of a live explosive.
+        let squadOrder: SquadOrder | null = null;
+        let squadFleeing = false;
+        // The player THIS robot hunts is cloaked (Phantom). The cloak is the
+        // local player's, so in multiplayer it only disengages robots hunting
+        // that player (it used to stop every robot from attacking everyone).
+        // Solo: focusPlayerId is always null → exactly phantomActive.
+        const targetCloaked = phantomActive && focusPlayerId === null;
 
         // === ANTI-ESCAPE RECYCLING ===
         // An enemy that falls far behind — deep in the fog, out of sight —
@@ -18028,7 +18138,9 @@ const ForestSurvivalGame = () => {
           const netMulFar = enemySpeedMult(enemy);
           // Tactical rush urge — distant enemies close faster on a player who is
           // camping / out-ranging the swarm (solo only; 1.0 otherwise).
-          const rushMulFar = tacticalActive ? (1 + tacticalDirector.getRushUrge() * 0.3) : 1;
+          const rushMulFar = !tacticalActive ? 1 : 1 + 0.3 * (focusPlayerId !== null
+            ? (remoteTactics?.rushUrge(focusPlayerId) ?? 0)
+            : tacticalDirector.getRushUrge());
           _tempVec3.subVectors(focusPos, enemy.mesh.position).normalize();
           enemy.mesh.position.x += _tempVec3.x * enemy.speed * sprintMul * netMulFar * rushMulFar * delta * 60;
           enemy.mesh.position.z += _tempVec3.z * enemy.speed * sprintMul * netMulFar * rushMulFar * delta * 60;
@@ -18076,8 +18188,8 @@ const ForestSurvivalGame = () => {
 
         // Phantom: the player is cloaked — enemies can't see or hear them, so
         // the behaviour tree stops pursuing/attacking and they wander/idle.
-        const canSeePlayer = phantomActive ? false : (perception?.canSeePlayer || false);
-        const canHearPlayer = phantomActive ? false : (perception?.canHearPlayer || false);
+        const canSeePlayer = targetCloaked ? false : (perception?.canSeePlayer || false);
+        const canHearPlayer = targetCloaked ? false : (perception?.canHearPlayer || false);
 
         // === AI DECISION MAKING (throttled — behaviour tree is expensive) ===
         if (enemy.aiBehavior && perception) {
@@ -18110,7 +18222,10 @@ const ForestSurvivalGame = () => {
               timeSinceLastSawPlayer: perception.timeSinceLastSeen,
               isInCover: false,
               // Swarm-wide adaptive directive (solo only; undefined = neutral).
-              directive: tacticalActive ? tacticalDirector.getDirective() : undefined,
+              // The directive of the player THIS robot hunts (MP: per player).
+              directive: !tacticalActive ? undefined
+                : focusPlayerId !== null ? remoteTactics?.directive(focusPlayerId)
+                : tacticalDirector.getDirective(),
             }, delta);
             // Stagger ticks across enemies for an even per-frame budget.
             enemy.nextAiAt = frameNowMs + AI_TICK_MS + (i * 23) % 80;
@@ -18120,6 +18235,15 @@ const ForestSurvivalGame = () => {
             // Committed straggler: straight for the player (shooters hold ~20 u).
             const keep = STEER_ARCHETYPE[enemy.type] === 'ranged' ? 20 : 0;
             if (distance > keep + 2) aiDecision.targetPosition.copy(focusPos);
+          }
+          // ── SQUAD ── an engaged melee robot takes its surround slot / token.
+          if (squad && !stragglerHunt && !enemy.hacked && !enemy.hijacked && !decoyTarget && !allyTarget
+              && !targetCloaked && SQUAD_MELEE.has(enemy.type) && !enemy.isMiniBoss
+              && enemy.attackSystem && distance < SQUAD_ENGAGE_RADIUS && frameNowMs >= (enemy.ccUntil ?? 0)) {
+            squadOrder = squad.register(
+              enemy, enemy.mesh.position.x, enemy.mesh.position.z, enemy.attackSystem.getAttackRange(),
+              focusPlayerId ?? LOCAL_SQUAD, focusPos.x, focusPos.z, focusViewX, focusViewZ,
+            );
           }
 
           // Update target position from AI decision
@@ -18163,7 +18287,28 @@ const ForestSurvivalGame = () => {
           // Seek the AI target, then add a repulsion force away from nearby
           // trees/rocks so the enemy smoothly arcs around obstacles instead of
           // walking into them and getting stuck.
-          const seekTarget = enemy.isDodging ? enemy.targetPosition : aiDecision.targetPosition;
+          let seekTarget: THREE.Vector3 = enemy.isDodging ? enemy.targetPosition : aiDecision.targetPosition;
+          let squadSpeed = 1;
+          if (squad && !enemy.isDodging) {
+            if (enemy.type !== 'boss' && enemy.type !== 'revenant'
+                && squad.escapeFrom(enemy, enemy.mesh.position.x, enemy.mesh.position.z, _squadSeek)) {
+              // It saw the grenade land: scramble straight out of the blast.
+              _squadSeek.y = 0;
+              seekTarget = _squadSeek;
+              squadSpeed = 1.3;
+              squadFleeing = true;
+            } else if (squadOrder) {
+              if (squadOrder.token) {
+                squad.strikeTarget(enemy.mesh.position.x, enemy.mesh.position.z, focusPos.x, focusPos.z, _squadSeek);
+              } else {
+                squadSpeed = squad.stalkTarget(
+                  squadOrder, enemy.mesh.position.x, enemy.mesh.position.z, focusPos.x, focusPos.z, _squadSeek,
+                );
+              }
+              _squadSeek.y = 0;
+              seekTarget = _squadSeek;
+            }
+          }
           let steerX = seekTarget.x - enemy.mesh.position.x;
           let steerZ = seekTarget.z - enemy.mesh.position.z;
           {
@@ -18290,7 +18435,8 @@ const ForestSurvivalGame = () => {
               : aiDecision.moveSpeed;
             // Adaptive mode scales the whole swarm's pace live with the player's
             // performance (1.0 elsewhere, so fixed difficulties are unchanged).
-            const step = enemy.speed * speedMul * delta * 60 * (isAdaptiveMode ? adaptiveSpeedMult : 1) * enemySpeedMult(enemy);
+            const step = enemy.speed * speedMul * delta * 60 * (isAdaptiveMode ? adaptiveSpeedMult : 1) * enemySpeedMult(enemy)
+              * squadSpeed;
             const px = enemy.mesh.position.x;
             const pz = enemy.mesh.position.z;
 
@@ -18637,7 +18783,7 @@ const ForestSurvivalGame = () => {
             if (
               frameNowMs >= (enemy.leapNextAt ?? 0)
               && distance > LEAP_MIN_RANGE && distance < LEAP_MAX_RANGE
-              && !phantomActive
+              && !targetCloaked
             ) {
               enemy.leapState = 'crouch';
               enemy.leapUntil = frameNowMs + LEAP_CROUCH_MS;
@@ -18728,7 +18874,7 @@ const ForestSurvivalGame = () => {
           // stun locks the weapon — both force the charge to reset (else-branch
           // below) so the unit lowers its weapon instead of firing.
           const inRange = distR >= RANGED_MIN && distR <= RANGED_MAX
-            && !phantomActive && frameNowMs >= (enemy.ccUntil ?? 0);
+            && !targetCloaked && frameNowMs >= (enemy.ccUntil ?? 0);
           // Line-of-sight: cheap grid query against terrain. We sample the
           // midpoint between the enemy and the player and check for any
           // collidable within ~half the distance — same trick the ranged
@@ -18780,6 +18926,13 @@ const ForestSurvivalGame = () => {
                   decoyTarget ? focusPos.y + 0.3 : allyTarget ? focusPos.y + 0.5 * ENEMY_SCALE[allyTarget.type] : camera.position.y - 0.2,
                   focusPos.z,
                 );
+                // Predictive aim: fire where the player WILL be when the bolt
+                // arrives (solo; the share of lead scales with difficulty).
+                if (squad && !decoyTarget && !allyTarget) {
+                  leadAim(origin.x, origin.z, focusPos.x, focusPos.z, focusVel.x, focusVel.z, 0.55 * 60, squad.aimLead, _aimLead);
+                  target.x = _aimLead.x;
+                  target.z = _aimLead.z;
+                }
                 const dir = target.clone().sub(origin).normalize();
                 // ARK-07 empowerment baked into the bolt at launch.
                 launchEnemyBolt(origin, dir, 0.55, enemy.damage * enemyDamageMult(enemy),
@@ -19072,7 +19225,7 @@ const ForestSurvivalGame = () => {
           const dxv = focusPos.x - enemy.mesh.position.x;
           const dzv = focusPos.z - enemy.mesh.position.z;
           const distV = Math.hypot(dxv, dzv);
-          const canFire = distV >= 6 && distV <= 48 && !phantomActive
+          const canFire = distV >= 6 && distV <= 48 && !targetCloaked
             && frameNowMs >= (enemy.ccUntil ?? 0) && enemy.engageable !== false;
           if (canFire) {
             if ((enemy.rangedNextShotAt ?? 0) <= frameNowMs) {
@@ -19089,6 +19242,11 @@ const ForestSurvivalGame = () => {
                   decoyTarget ? focusPos.y + 0.3 : allyTarget ? focusPos.y + 0.5 * ENEMY_SCALE[allyTarget.type] : camera.position.y - 0.2,
                   focusPos.z,
                 );
+                if (squad && !decoyTarget && !allyTarget) {
+                  leadAim(origin.x, origin.z, focusPos.x, focusPos.z, focusVel.x, focusVel.z, 0.62 * 60, squad.aimLead, _aimLead);
+                  target.x = _aimLead.x;
+                  target.z = _aimLead.z;
+                }
                 const dir = target.clone().sub(origin).normalize();
                 launchEnemyBolt(origin, dir, 0.62, enemy.damage * enemyDamageMult(enemy),
                   _revBoltMat, _revBoltGlowMat, 0xffc24a, 'Revenant Bolt');   // GOLD bolt
@@ -19151,8 +19309,11 @@ const ForestSurvivalGame = () => {
           // started and the lunge/hit checks below are skipped. This is what
           // makes the cloak read as "they lost me", not "they swing through me".
           // (A turned unit with no prey — an ally escorting the player — never swings.)
-          const shouldAttack = distance < 7.0 && !phantomActive && frameNowMs >= (enemy.ccUntil ?? 0)
-            && (!enemy.hacked || hackVictim !== null);
+          // Squad: a waiting robot holds its ring (no swing) unless the player is
+          // right in its face, and one scrambling clear of a grenade never swings.
+          const squadHolds = squadOrder !== null && !squadOrder.token && distance > SQUAD_POINT_BLANK;
+          const shouldAttack = distance < 7.0 && !targetCloaked && frameNowMs >= (enemy.ccUntil ?? 0)
+            && (!enemy.hacked || hackVictim !== null) && !squadHolds && !squadFleeing;
           if (shouldAttack) {
             // tryAttack returns true only on the frame a NEW swing starts, so
             // this is the windup telegraph — a positional cue that gives the
@@ -19163,6 +19324,7 @@ const ForestSurvivalGame = () => {
               focusPos
             );
             if (swung) {
+              if (squadOrder) squad?.noteSwing(enemy, frameNowMs);
               const ap = enemy.mesh.position;
               const heavy = enemy.type === 'tank' || enemy.type === 'boss' || enemy.isMiniBoss === true;
               soundManager.playAt('enemy_attack', ap.x, ap.y, ap.z,
@@ -19230,6 +19392,7 @@ const ForestSurvivalGame = () => {
               // so it tells that player's client to take the hit — this is how
               // an enemy attacking one player is reflected on their screen.
               mp.sendPlayerDamage(focusPlayerId, raw, enemyLabelOf(enemy.type));
+              remoteTactics?.noteDamage(focusPlayerId, raw);
             } else {
               // Local player takes the hit (solo, or the host's own avatar).
               // All the shield / effects / death / spectate handling lives in
@@ -19876,7 +20039,21 @@ const ForestSurvivalGame = () => {
     // full 4 s watchdog. This variant skips materials whose program is gone, so
     // the await resolves the moment the driver has actually finished.
     const compileSceneAsync = (target: THREE.Scene, cam: THREE.Camera): Promise<void> => {
-      const materials = renderer.compile(target, cam);
+      // three keys a program on the colour space of the BOUND render target:
+      // the sRGB canvas and the post pipeline's linear HDR target produce
+      // DIFFERENT programs. With post-FX on, the scene is only ever drawn into
+      // that HDR target, so compiling against the canvas built variants the
+      // game never uses — and the real ones then linked synchronously on the
+      // first composed frame (measured: an 8.1 s "Post-processing" stall on
+      // D3D11). Compile against the target the frames actually render into.
+      const prevTarget = renderer.getRenderTarget();
+      if (postFX) renderer.setRenderTarget(postFX.sceneRenderTarget);
+      let materials: Set<THREE.Material>;
+      try {
+        materials = renderer.compile(target, cam);
+      } finally {
+        renderer.setRenderTarget(prevTarget);
+      }
       return new Promise<void>((resolve) => {
         const check = () => {
           materials.forEach((m) => {
@@ -19931,7 +20108,6 @@ const ForestSurvivalGame = () => {
       // Honour an in-flight Continue-Anyway or a fired watchdog: skip
       // remaining stages (the chain still falls through to its teardown).
       if (continueAnywayRef.current || warmupHeartbeat.aborted) return null;
-      const stageStart = performance.now();
       try {
         return await fn();
       } catch (err) {
@@ -19951,9 +20127,6 @@ const ForestSurvivalGame = () => {
         // A finished stage (even a failed one) is pipeline progress — feed the
         // watchdog so a slow-but-moving warmup is never abandoned mid-way.
         warmupHeartbeat.lastProgressAt = performance.now();
-        if (import.meta.env.DEV) {
-          console.log(`[Warmup] ${name}: ${Math.round(warmupHeartbeat.lastProgressAt - stageStart)} ms`);
-        }
       }
     };
 
@@ -20889,7 +21062,7 @@ const ForestSurvivalGame = () => {
     // would dispose every enemy / particle mid-play. Graphics changes apply on
     // the next match (the preset is read once at scene init, by design).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gameStarted, gameMode, classicDifficulty, classicTimeOfDay, selectedMap, multiplayerManager, gameRestartKey]);
+  }, [gameStarted, gameMode, classicDifficulty, classicTimeOfDay, selectedMap, multiplayerManager, gameRestartKey, armedRun]);
 
   // Handle mode selection
   // Best-effort immersive mode on touch: go fullscreen and lock to landscape.

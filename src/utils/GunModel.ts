@@ -6,7 +6,7 @@ import * as THREE from 'three';
 // differently from the armour ones (fixed vs resolution-relative jitter, a
 // different mottle tone range), so folding those together would visibly change
 // the baked weapon finishes.
-import { bakeCanvas, bakeTex, heightToNormal } from './ProceduralSurface';
+import { bakeCanvas, bakeTex, heightToNormal, surfaceSupersample } from './ProceduralSurface';
 
 export type WeaponType = 'pistol' | 'rifle' | 'shotgun' | 'smg' | 'sniper' | 'minigun' | 'launcher' | 'subverter';
 
@@ -99,7 +99,8 @@ interface FinishMaps { albedo: THREE.CanvasTexture; rough: THREE.CanvasTexture; 
  */
 type FinishName = 'metal' | 'metal_worn' | 'metal_blued' | 'polymer' | 'polymer_rough' | 'wood';
 
-const _finishes = new Map<FinishName, FinishMaps>();
+/** Keyed `${name}@${supersample}` so each graphics tier gets its own bake. */
+const _finishes = new Map<string, FinishMaps>();
 
 /** Grey-noise fill helper: base value ± jitter, in optional horizontal streaks. */
 function _grain(ctx: CanvasRenderingContext2D, s: number, base: number, jitter: number, streaky: boolean) {
@@ -226,19 +227,26 @@ const _FINISH_SPECS: Record<FinishName, {
  * into the geometry's UVs instead, which is what makes a 0.3-unit rail and a
  * 6-unit barrel finally agree.
  */
-function _getFinish(name: FinishName): FinishMaps {
-  const hit = _finishes.get(name);
+function _getFinish(name: FinishName, ss: number): FinishMaps {
+  const key = `${name}@${ss}`;
+  const hit = _finishes.get(key);
   if (hit) return hit;
   const spec = _FINISH_SPECS[name];
   // 256 for height: at 128 the Sobel has too little to work with and the normal
   // map comes out mushy rather than detailed.
-  const heightCanvas = bakeCanvas(256, spec.height);
+  //
+  // `ss` supersamples all three maps on High / Ultra (512² — see
+  // ProceduralSurface.surfaceSupersample): the viewmodel fills a large slice
+  // of the screen for the whole game, and at 256² its brushed streaks, stipple
+  // and scratches visibly blurred into texel blocks up close. The painters draw
+  // the identical artwork; normal strength is per texel, so it scales with ss.
+  const heightCanvas = bakeCanvas(256, spec.height, ss, true);
   const maps: FinishMaps = {
-    albedo: bakeTex(256, 1, true, spec.albedo),
-    rough: bakeTex(256, 1, false, spec.rough),
-    normal: heightToNormal(heightCanvas, spec.strength),
+    albedo: bakeTex(256, 1, true, spec.albedo, ss),
+    rough: bakeTex(256, 1, false, spec.rough, ss),
+    normal: heightToNormal(heightCanvas, spec.strength * ss),
   };
-  _finishes.set(name, maps);
+  _finishes.set(key, maps);
   return maps;
 }
 
@@ -966,10 +974,13 @@ export class GunModel {
     // six finishes cost cache entries but ZERO extra shader programs.
     const finishName: FinishName = finishOverride ?? (authoredMetalness >= 0.55 ? 'metal' : 'polymer');
     const { color, metalness } = correctGunPbr(authoredColor, authoredMetalness);
-    const key = `${_matKey(color, metalness, roughness, extra)}:${finishName}`;
+    // The bake tier is part of the key: the material cache outlives a run, and
+    // a run on another graphics tier must not reuse the other tier's maps.
+    const ss = surfaceSupersample();
+    const key = `${_matKey(color, metalness, roughness, extra)}:${finishName}@${ss}`;
     const cached = _gunMaterialCache.get(key);
     if (cached) return cached;
-    const finish = _getFinish(finishName);
+    const finish = _getFinish(finishName, ss);
     const fresh = new THREE.MeshStandardMaterial({
       color,
       metalness,

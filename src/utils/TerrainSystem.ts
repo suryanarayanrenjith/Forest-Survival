@@ -35,6 +35,7 @@
 import * as THREE from 'three';
 import type { MapConfig } from './MapSystem';
 import { BAKED_NOISE_GLSL, getNoiseGradientTexture, getNoiseTexture } from './NoiseTextures';
+import { bakeGroundDetailAsync, wasmGroundDetail } from '../wasm/bakery';
 
 // ── Per-map terrain authoring input (lives on MapConfig.terrain) ────────────
 export interface TerrainProfileInput {
@@ -237,6 +238,11 @@ export function createTerrainUniforms(
   seed: number,
   quality = 1.0,
 ): TerrainUniforms {
+  // The detail tile may be upgraded to its supersampled version a moment after
+  // the scene is built (see getGroundDetailTexture) — swapping the uniform's
+  // value re-binds it on the next frame without touching the shader program.
+  // (The callback only ever fires asynchronously, after detailTex exists.)
+  const detailTex = { value: getGroundDetailTexture(profile.groundDetail, (tex) => { detailTex.value = tex; }) };
   return {
     uTQuality: { value: quality },
     uTSeed: { value: seed },
@@ -260,7 +266,7 @@ export function createTerrainUniforms(
     uTWaterCol: { value: new THREE.Color(profile.waterColor) },
     uTCrackGlow: { value: profile.crackGlow },
     uTCrackCol: { value: new THREE.Color(profile.crackColor) },
-    uTDetailTex: { value: getGroundDetailTexture(profile.groundDetail) },
+    uTDetailTex: detailTex,
     uBakedNoise: { value: getNoiseTexture() },
     uBakedNoiseGrad: { value: getNoiseGradientTexture() },
     uTDetailTexStr: { value: profile.groundDetailStrength * DETAIL_STRENGTH[profile.groundDetail] },
@@ -296,7 +302,22 @@ const DETAIL_RELIEF: Record<GroundDetailKind, number> = {
 };
 
 const DETAIL_N = 512; // power of two: mipmaps + bit-mask wrapping
-const _detailTiles = new Map<GroundDetailKind, THREE.DataTexture>();
+/** Keyed `${kind}@${scale}` — the 1× tile and its supersampled upgrade. */
+const _detailTiles = new Map<string, THREE.DataTexture>();
+/** In-flight supersampled builds, with everyone waiting on them. */
+const _detailUpgrades = new Map<string, Array<(tex: THREE.DataTexture) => void>>();
+let _detailScale = 1;
+
+/**
+ * Supersampling for the detail tile (App sets 2 on High / Ultra). At 2 the
+ * WebAssembly bakery builds a 1024² version of the SAME surface — every blade,
+ * leaf and pebble in the same place, at 4× the texels — in a worker, and it
+ * replaces the 512² tile when ready. Near-field ground stops stair-stepping
+ * along blade and leaf edges. No WASM / no workers → the 512² tile stays.
+ */
+export function setGroundDetailScale(scale: number): void {
+  _detailScale = scale > 1 ? 2 : 1;
+}
 
 /** Deterministic PRNG (mulberry32) so the tile is the same every session. */
 function detailRng(seed: number): () => number {
@@ -576,13 +597,50 @@ function buildDetailCanvas(kind: GroundDetailKind): DetailCanvas {
 
 /**
  * The session-cached detail tile for a ground family. Built on first use
- * (~tens of ms, during the loader) and reused by every later run; call
+ * (during the loader) and reused by every later run; call
  * disposeGroundDetailTextures() at game teardown to release the GPU copy.
+ *
+ * Returns the best tile available NOW. When a supersampled tile is wanted and
+ * isn't cached yet, it is built in the background and handed to `onUpgrade`.
  */
-export function getGroundDetailTexture(kind: GroundDetailKind): THREE.DataTexture {
-  const cached = _detailTiles.get(kind);
+export function getGroundDetailTexture(
+  kind: GroundDetailKind,
+  onUpgrade?: (tex: THREE.DataTexture) => void,
+): THREE.DataTexture {
+  const scale = _detailScale;
+  if (scale > 1) {
+    const hi = _detailTiles.get(`${kind}@${scale}`);
+    if (hi) return hi;
+    if (onUpgrade) requestDetailUpgrade(kind, scale, onUpgrade);
+  }
+  const key = `${kind}@1`;
+  const cached = _detailTiles.get(key);
   if (cached) return cached;
+  // WebAssembly bakery: byte-identical tile, 2–4× faster.
+  const fast = wasmGroundDetail(kind);
+  const tex = makeDetailTexture(fast ?? buildDetailTileJS(kind), DETAIL_N, kind);
+  _detailTiles.set(key, tex);
+  return tex;
+}
 
+/** Build (once) the supersampled tile in a worker; notify every requester. */
+function requestDetailUpgrade(kind: GroundDetailKind, scale: number, onUpgrade: (tex: THREE.DataTexture) => void): void {
+  const key = `${kind}@${scale}`;
+  const waiting = _detailUpgrades.get(key);
+  if (waiting) { waiting.push(onUpgrade); return; }
+  _detailUpgrades.set(key, [onUpgrade]);
+  void bakeGroundDetailAsync(kind, scale).then((data) => {
+    const done = _detailUpgrades.get(key) ?? [];
+    _detailUpgrades.delete(key);
+    if (!data) return; // no worker / WASM — the 1× tile simply stays
+    const tex = makeDetailTexture(data, DETAIL_N * scale, kind);
+    _detailTiles.set(key, tex);
+    for (const cb of done) cb(tex);
+  });
+}
+
+/** The original JS bake (fallback + reference for the WASM kernel). */
+function buildDetailTileJS(kind: GroundDetailKind): Uint8Array {
   const c = buildDetailCanvas(kind);
   const n = c.n;
   const m = n - 1;
@@ -620,6 +678,10 @@ export function getGroundDetailTexture(kind: GroundDetailKind): THREE.DataTextur
     data[i * 4 + 3] = q(c.mat[i]);
   }
 
+  return data;
+}
+
+function makeDetailTexture(data: Uint8Array, n: number, kind: GroundDetailKind): THREE.DataTexture {
   const tex = new THREE.DataTexture(data, n, n, THREE.RGBAFormat, THREE.UnsignedByteType);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -630,9 +692,8 @@ export function getGroundDetailTexture(kind: GroundDetailKind): THREE.DataTextur
   // 4× keeps the grain crisp at grazing angles; the global 16× default cost
   // up to 16 taps per fetch on a surface seen almost edge-on all the time.
   tex.anisotropy = 4;
-  tex.name = `groundDetail:${kind}`;
+  tex.name = `groundDetail:${kind}@${n}`;
   tex.needsUpdate = true;
-  _detailTiles.set(kind, tex);
   return tex;
 }
 

@@ -121,7 +121,12 @@ Notes for anyone touching the fonts:
 
 ## Dependencies
 
-`npm audit` is expected to report **0 vulnerabilities**. Run it before releasing.
+`npm audit` is expected to report **0 vulnerabilities** in anything that ships. Run it before releasing.
+Known exception (dev tooling only): GHSA-g3hv-75wg-m249 in `minimatch` < 11.0.1, reached through
+`eslint` / `typescript-eslint`. There is no patched 3.x / 9.x line and both tools pin those majors,
+so the only "fix" is a breaking downgrade of typescript-eslint. It is a glob-pattern DoS in the
+linter, which only ever sees our own patterns and is not part of the Vercel build output.
+Re-check when ESLint moves to minimatch 11.
 `package.json` can't carry comments either, so the non-obvious entries are explained here:
 
 | Entry | Why |
@@ -130,6 +135,7 @@ Notes for anyone touching the fonts:
 | `overrides.ws`, `overrides.@auth/core` | Pin patched versions of transitive deps from `peerjs` / `@convex-dev/auth`. |
 | `lucia` (direct dependency) | `convex/auth.ts` imports `Scrypt` from it for password hashing. It used to arrive only transitively through `@convex-dev/auth`; declared explicitly (same `^3.2` range, deduped) so a future auth release that drops it can't silently break sign-in. |
 | `motion` (exact pin) | UI animation library, pinned exactly to a release that had been public for over two weeks when adopted. Bump deliberately, not via `^`. |
+| `assemblyscript` (devDependency, exact pin) | Compiles the WebAssembly bake kernels (`wasm/assembly/bakery.ts`) during `vite build` — Vercel's image has Node but no Rust/C toolchain, and AssemblyScript is pure JS + `binaryen` (wasm), so the module is built from source on every deploy and no binary is committed. Exact-pinned to a release that had been public for over two weeks when adopted. It never ships to users — only its output (`dist/assets/bakery-*.wasm`, ~13 KB gzipped) does, and the game falls back to its JS bakers if that output can't load. |
 | `vite`, `baseline-browser-mapping` floors | Raised to the first patched versions so a lockfile-less install can't resolve a vulnerable release. |
 
 Dependabot alerts on GitHub track the same advisory database as `npm audit`; if the two

@@ -12,6 +12,10 @@ dist
 dist-ssr
 *.local
 
+# WebAssembly bake kernels: compiled from wasm/assembly/ by the Vite build
+# (vite.config.ts → bakeryWasm), fresh on every build, so Vercel builds it from source
+src/wasm/*.wasm
+
 # Environment files (Convex writes .env.local; keep every variant out of git)
 .env
 .env.*

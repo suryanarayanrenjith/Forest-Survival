@@ -6,7 +6,9 @@ import tseslint from 'typescript-eslint'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
-  globalIgnores(['dist']),
+  // wasm/assembly is AssemblyScript (compiled by asc, not tsc/eslint);
+  // convex/_generated is Convex codegen output (regenerated, never hand-edited).
+  globalIgnores(['dist', 'wasm/assembly', 'convex/_generated']),
   {
     files: ['**/*.{ts,tsx}'],
     extends: [

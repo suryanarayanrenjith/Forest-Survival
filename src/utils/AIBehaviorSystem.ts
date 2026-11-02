@@ -253,8 +253,12 @@ export class AIBehaviorSystem {
         context.enemyPosition.z - context.playerPosition.z,
         context.enemyPosition.x - context.playerPosition.x,
       );
-      const lane = bearing + this.flankSign * 0.5;
-      const standoff = this.standoff * (1 + holdRange * 0.6) * (1 - rush * 0.15);
+      // No firing line (a trunk or rock between us)? Close in and sweep wider
+      // round the side to get past the cover, instead of idling on the ring
+      // behind it — the shot comes back the moment the line opens.
+      const sightless = !context.canSeePlayer;
+      const lane = bearing + this.flankSign * (sightless ? 0.9 : 0.5);
+      const standoff = this.standoff * (1 + holdRange * 0.6) * (1 - rush * 0.15) * (sightless ? 0.7 : 1);
       this._target.set(
         context.playerPosition.x + Math.cos(lane) * standoff, 0,
         context.playerPosition.z + Math.sin(lane) * standoff,

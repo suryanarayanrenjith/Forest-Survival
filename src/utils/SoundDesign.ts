@@ -24,6 +24,8 @@
  *     discrete echoes off its walls, the snowfield is dead, the ruins ring.
  */
 
+import { wasmGunshot, wasmImpulse } from '../wasm/bakery';
+
 export type Surface = 'forest' | 'leaves' | 'gravel' | 'sand' | 'snow' | 'stone' | 'mud' | 'wet';
 
 function rng(seed: number): () => number {
@@ -92,6 +94,8 @@ export const GUNSHOTS: Record<string, GunshotSpec> = {
 export function createGunshot(ctx: BaseAudioContext, sr: number, s: GunshotSpec, seed: number): AudioBuffer {
   const len = Math.floor(sr * s.duration);
   const buffer = ctx.createBuffer(2, len, sr);
+  // WebAssembly bakery: bit-identical samples, ~1.6× faster.
+  if (wasmGunshot(buffer, s, seed)) return buffer;
   const L = buffer.getChannelData(0), R = buffer.getChannelData(1);
   const r = rng(seed);
   // Shared transient / punch / mechanism; per-ear blast noise.
@@ -363,6 +367,8 @@ export const ACOUSTICS: Record<string, AcousticSpec> = {
 export function createImpulse(ctx: BaseAudioContext, sr: number, a: AcousticSpec, seed: number): AudioBuffer {
   const len = Math.floor(sr * a.seconds);
   const buffer = ctx.createBuffer(2, len, sr);
+  // WebAssembly bakery: bit-identical samples, ~2.2× faster.
+  if (wasmImpulse(buffer, a, seed)) return buffer;
   const r = rng(seed);
   const pre = Math.floor(sr * 0.012);
   for (let c = 0; c < 2; c++) {

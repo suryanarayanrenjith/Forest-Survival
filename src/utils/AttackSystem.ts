@@ -139,6 +139,11 @@ export class AttackSystem {
     }
   }
 
+  /** Strike reach (m) — the SquadCoordinator parks waiting robots just past it. */
+  public getAttackRange(): number {
+    return this.config.attackRange;
+  }
+
   /**
    * Attempt to start an attack
    * Returns true if attack was initiated

@@ -465,6 +465,7 @@ export default function MainMenuForestScene({ variant = 'main', onReady }: MainM
       stencil: false,
       depth: true,
     });
+    renderer.debug.checkShaderErrors = import.meta.env.DEV; // dev-only driver query + info log
     renderer.setPixelRatio(effectivePixelRatio);
     // Keep the canvas' CSS dimensions owned by its fixed, inset-0 host. The
     // drawing buffer follows that host exactly, including dynamic viewports.

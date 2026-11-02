@@ -25,17 +25,56 @@
  * sampler that is already bound — no extra texture, no extra binding.
  */
 import * as THREE from 'three';
+import { bakeryReady, wasmSobelNormal } from '../wasm/bakery';
+
+// ── SUPERSAMPLED BAKES (High / Ultra) ─────────────────────────────────────
+// The painters below draw in a fixed LOGICAL size (e.g. 512) and several of
+// their brushes use absolute pixel sizes (1.4 px grain specks, ~1 px scratch
+// strokes, 46 px scratch lengths). Simply raising the canvas size would
+// therefore change the LOOK (finer grain, thinner scratches). Supersampling
+// instead allocates `scale`× the pixels and pre-scales the context, so every
+// painter draws the identical artwork — just resolved at 2× the texel density.
+// Normal maps baked this way pass strength × scale (strength is per TEXEL).
+//
+// Only used when the WebAssembly Sobel is available: at 2× the JS one would
+// cost ~4× its time, which is exactly what the WASM speed-up pays for.
+let _supersample = 1;
+
+/** Requested bake supersampling (App sets it per run from the graphics tier). */
+export function setSurfaceSupersample(scale: number): void {
+  _supersample = scale > 1 ? Math.round(scale) : 1;
+}
+
+/** The supersampling a bake should use right now (1 unless WASM is ready). */
+export function surfaceSupersample(): number {
+  return _supersample > 1 && bakeryReady() ? _supersample : 1;
+}
 
 /**
  * Paint a square canvas and hand back the CANVAS.
  *
  * Separate from `bakeTex` because the height → normal Sobel pass needs the raw
- * pixels, and a THREE.CanvasTexture gives no way back to them.
+ * pixels, and a THREE.CanvasTexture gives no way back to them. `scale` > 1
+ * supersamples (see above): the painter still receives `size`.
+ *
+ * `readback` — pass true for a canvas whose pixels will be read back (every
+ * HEIGHT canvas, via heightToNormal). It makes the canvas CPU-rasterised
+ * (`willReadFrequently`). A GPU-backed canvas forces a GPU→CPU sync on
+ * getImageData: measured on an AMD iGPU, the FIRST readback of a session
+ * stalled ~200 ms and the second ~70 ms, versus ~2 ms from a CPU canvas —
+ * whose painting is just as fast (~4 ms for a 512² armour height map).
  */
-export function bakeCanvas(size: number, paint: (ctx: CanvasRenderingContext2D, s: number) => void): HTMLCanvasElement {
+export function bakeCanvas(
+  size: number,
+  paint: (ctx: CanvasRenderingContext2D, s: number) => void,
+  scale = 1,
+  readback = false,
+): HTMLCanvasElement {
   const c = document.createElement('canvas');
-  c.width = c.height = size;
-  paint(c.getContext('2d')!, size);
+  c.width = c.height = size * scale;
+  const ctx = c.getContext('2d', readback ? { willReadFrequently: true } : undefined)!;
+  if (scale !== 1) ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  paint(ctx, size);
   return c;
 }
 
@@ -53,8 +92,9 @@ export function bakeTex(
   repeat: number,
   srgb: boolean,
   paint: (ctx: CanvasRenderingContext2D, s: number) => void,
+  scale = 1,
 ): THREE.CanvasTexture {
-  return texFromCanvas(bakeCanvas(size, paint), repeat, srgb);
+  return texFromCanvas(bakeCanvas(size, paint, scale), repeat, srgb);
 }
 
 /**
@@ -62,35 +102,42 @@ export function bakeTex(
  *
  * `strength` is height-units-per-texel — higher digs the crevices deeper. The
  * original height is written to ALPHA for the cavity-AO injection.
+ *
+ * Runs the WebAssembly SIMD kernel when it's loaded (byte-identical output,
+ * ~4.5× faster); the loop below is the fallback and the reference.
  */
 export function heightToNormal(src: HTMLCanvasElement, strength: number): THREE.CanvasTexture {
   const s = src.width;
   const srcData = src.getContext('2d')!.getImageData(0, 0, s, s).data;
   const out = document.createElement('canvas');
   out.width = out.height = s;
-  const outCtx = out.getContext('2d')!;
+  // CPU-backed: this canvas is only ever filled by putImageData and uploaded
+  // once as a texture, so a GPU-backed one would just add a round trip.
+  const outCtx = out.getContext('2d', { willReadFrequently: true })!;
   const img = outCtx.createImageData(s, s);
   const d = img.data;
-  // Red channel is enough — the height canvases are painted greyscale.
-  const h = (x: number, y: number) => srcData[(((y + s) % s) * s + ((x + s) % s)) * 4] / 255;
+  if (!wasmSobelNormal(srcData, d, s, strength)) {
+    // Red channel is enough — the height canvases are painted greyscale.
+    const h = (x: number, y: number) => srcData[(((y + s) % s) * s + ((x + s) % s)) * 4] / 255;
 
-  for (let y = 0; y < s; y++) {
-    for (let x = 0; x < s; x++) {
-      const tl = h(x - 1, y - 1), t = h(x, y - 1), tr = h(x + 1, y - 1);
-      const l  = h(x - 1, y),                      r  = h(x + 1, y);
-      const bl = h(x - 1, y + 1), b = h(x, y + 1), br = h(x + 1, y + 1);
-      const dx = (tr + 2 * r + br) - (tl + 2 * l + bl);
-      const dy = (bl + 2 * b + br) - (tl + 2 * t + tr);
-      // Normalise (-dx, -dy, 1/strength) and pack to 0..255.
-      let nx = -dx * strength, ny = -dy * strength;
-      const nz = 1;
-      const inv = 1 / Math.hypot(nx, ny, nz);
-      nx *= inv; ny *= inv;
-      const i = (y * s + x) * 4;
-      d[i]     = Math.round((nx * 0.5 + 0.5) * 255);
-      d[i + 1] = Math.round((ny * 0.5 + 0.5) * 255);
-      d[i + 2] = Math.round((nz * inv * 0.5 + 0.5) * 255);
-      d[i + 3] = Math.round(h(x, y) * 255); // height → alpha, for cavity AO
+    for (let y = 0; y < s; y++) {
+      for (let x = 0; x < s; x++) {
+        const tl = h(x - 1, y - 1), t = h(x, y - 1), tr = h(x + 1, y - 1);
+        const l  = h(x - 1, y),                      r  = h(x + 1, y);
+        const bl = h(x - 1, y + 1), b = h(x, y + 1), br = h(x + 1, y + 1);
+        const dx = (tr + 2 * r + br) - (tl + 2 * l + bl);
+        const dy = (bl + 2 * b + br) - (tl + 2 * t + tr);
+        // Normalise (-dx, -dy, 1/strength) and pack to 0..255.
+        let nx = -dx * strength, ny = -dy * strength;
+        const nz = 1;
+        const inv = 1 / Math.hypot(nx, ny, nz);
+        nx *= inv; ny *= inv;
+        const i = (y * s + x) * 4;
+        d[i]     = Math.round((nx * 0.5 + 0.5) * 255);
+        d[i + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+        d[i + 2] = Math.round((nz * inv * 0.5 + 0.5) * 255);
+        d[i + 3] = Math.round(h(x, y) * 255); // height → alpha, for cavity AO
+      }
     }
   }
   outCtx.putImageData(img, 0, 0);

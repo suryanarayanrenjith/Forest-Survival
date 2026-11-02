@@ -238,7 +238,7 @@ function ensureRadAssets(): RadAssets {
   const albedo = bakeTex(S, 1, true, paintRadBody);
   const emissive = bakeTex(S, 1, true, paintRadEmissive);
   const rough = bakeTex(S, 1, false, paintRadRough);
-  const normal = heightToNormal(bakeCanvas(S, paintRadHeight), 2.6);
+  const normal = heightToNormal(bakeCanvas(S, paintRadHeight, 1, true), 2.6);
 
   radAssets = {
     body: new THREE.MeshStandardMaterial({
