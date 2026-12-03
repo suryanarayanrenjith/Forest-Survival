@@ -22,7 +22,7 @@ import * as THREE from 'three';
 import {
   type ClassId, type Palette, type WeaponType,
   derivePalette, RIG,
-  buildRanger, buildScout, buildHeavy, buildOperative,
+  buildRanger, buildScout, buildHeavy, buildOperative, sculptHumanoid,
   buildPyro, buildMedic, buildEngineer, buildPhantom,
   buildHeldWeapon,
 } from './CharacterModels';
@@ -266,6 +266,7 @@ export class LocalPlayerShadow {
       case 'engineer':  modelRoot = buildEngineer(palette, mats); break;
       case 'phantom':   modelRoot = buildPhantom(palette, mats); break;
     }
+    sculptHumanoid(modelRoot);
     this.body.add(modelRoot);
     this.joints = modelRoot.userData.joints as Joints;
 

@@ -59,6 +59,10 @@ export const rateLimiter = new RateLimiter(components.rateLimiter, {
   // legitimately emit ~50 writes/minute, so this sits at 2.4× that worst case.
   settingsSync: { kind: "token bucket", rate: 120, period: MINUTE, capacity: 40 },
 
+  // Story saves land at checkpoints, chapter ends and menu actions — a few a
+  // minute at the very most. The ceiling only exists to stop a write loop.
+  storySave: { kind: "token bucket", rate: 30, period: MINUTE, capacity: 15 },
+
   // Skill-tree unlocks. Spending is already bounded by the point economy, but
   // a rejected unlock (not enough points) still costs a read; cap the loop.
   skillUnlock: { kind: "token bucket", rate: 60, period: MINUTE, capacity: 30 },

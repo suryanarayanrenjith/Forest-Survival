@@ -848,8 +848,15 @@ void main() {
 
   // ─── AMBIENT OCCLUSION (contact darkening, never on the sky) ───────────
   if (uUseAO > 0.5 && !isSky) {
-    float ao = textureLod(tAO, guv, 0.0).r;
-    col *= mix(1.0, ao, uAOStrength * (1.0 - smokeCov));
+    float ao = mix(1.0, textureLod(tAO, guv, 0.0).r, uAOStrength * (1.0 - smokeCov));
+    // Multi-bounce colour (HDRP-style): light inside a crease has bounced off
+    // the same-coloured walls around it, so occlusion deepens the surface's
+    // OWN hue instead of greying it — foliage creases stay green, rust stays
+    // rust. The tint has unit luminance, so the darkness is unchanged.
+    float aoLum = max(dot(col, LUMA), 1e-3);
+    vec3 aoHue = clamp(col / aoLum, 0.0, 2.5);
+    vec3 aoBounce = mix(vec3(1.0), aoHue, 0.35 * (1.0 - ao));
+    col *= ao * aoBounce / max(dot(aoBounce, LUMA), 1e-3);
   }
 
   // ─── VOLUMETRIC LIGHT + FOG (shadowed in-scatter, transmittance) ───────

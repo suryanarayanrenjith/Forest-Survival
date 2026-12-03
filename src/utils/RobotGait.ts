@@ -49,8 +49,9 @@ function kneeAt(phi: number, flex: number): number {
  * fold, arm pump and lean. `k` is the blend factor toward the pose (0..1).
  * Returns the pelvis bob (world units, before the robot's scale).
  */
-export function driveRobotGait(rig: GaitRig, phase: number, run: number, k: number, dodging = false): number {
-  const stride = 0.34 + 0.34 * run;
+export function driveRobotGait(rig: GaitRig, phase: number, run: number, k: number, dodging = false, amp = 1): number {
+  // `amp` < 1 = short shuffle steps (turning on the spot).
+  const stride = (0.34 + 0.34 * run) * amp;
   const flex = 0.55 + 0.55 * run;
   const hipL = Math.sin(phase) * stride;
   const hipR = Math.sin(phase + Math.PI) * stride;
@@ -86,7 +87,7 @@ export function driveRobotGait(rig: GaitRig, phase: number, run: number, k: numb
     rig.rightClaw.thumb.rotation.x = lerp(rig.rightClaw.thumb.rotation.x, -(0.18 - 0.12 * Math.sin(phase)) * 0.8, k);
   }
   // Two dips per cycle — the chassis sinks onto each planted foot.
-  return Math.abs(Math.sin(phase)) * (0.05 + 0.04 * run);
+  return Math.abs(Math.sin(phase)) * (0.05 + 0.04 * run) * amp;
 }
 
 /**

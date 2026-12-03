@@ -26,6 +26,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { applyRobotSurface, type RobotSurfaceKind } from './RobotSurface';
+import { warpBand, smooth01 as sm } from './ModelShaping';
 
 export type ClassId =
   | 'ranger' | 'scout' | 'heavy' | 'operative'
@@ -250,7 +251,9 @@ const _R: Partial<Rig> = {
   // for both hands to meet on a shouldered weapon across the broad torso.
   upperArmW: 0.5, upperArmH: 0.68, upperArmD: 0.55,
   foreArmH: 0.62,
-  handW: 0.5, handH: 0.52, handD: 0.56,
+  // Fists trimmed ~20% (were 0.5 x 0.52 x 0.56 mitts that swallowed the
+  // held guns); the IK forearm length reads handH, so reach stays exact.
+  handW: 0.4, handH: 0.42, handD: 0.45,
   wristGap: 0.05,
   // Head trimmed from a 1.0 cube toward heroic proportions (about 1:5 of
   // the figure) on a slightly longer neck: the single biggest "toy to
@@ -1220,6 +1223,107 @@ export function buildPhantom(palette: Palette, materials: THREE.Material[]): THR
  * receives the root group from build*() — these userData entries are
  * the bridge.
  */
+/**
+ * ANATOMY PASS — call once on a finished class model (after attachJoints).
+ *
+ * The figures were stacked boxes: a slab torso, uniform limbs, a cube head.
+ * This warps each body REGION as a whole (ModelShaping.warpBand) so the vest,
+ * pouches, belt, pads and helmets riding on it bend with the surface:
+ *   • torso  — a V: full chest and shoulders narrowing to a fitted waist, a
+ *              touch of depth through the chest; long coats below the belt
+ *              ease back to full width so they still clear the legs.
+ *   • head   — skull rounding toward the crown, narrowing to the jaw.
+ *   • arms   — deltoid to elbow, forearm thinning to the wrist (fists intact).
+ *   • thighs — hip to knee.
+ * Joints, segment lengths and the shoulder/hip spacing are untouched, so the
+ * IK holds, the gait, the collapse and every hit volume are exactly as before.
+ */
+export function sculptHumanoid(root: THREE.Object3D): void {
+  type J = Record<string, THREE.Object3D | undefined>;
+  const j = root.userData.joints as J | undefined;
+  if (!j || root.userData.sculpted) return;
+  root.userData.sculpted = true;
+  const seen = new Set<THREE.BufferGeometry>();
+  const lerp = THREE.MathUtils.lerp;
+  const only = (...o: (THREE.Object3D | undefined)[]) => new Set(o.filter((x): x is THREE.Object3D => !!x));
+
+  // Torso band: belt bottom → shoulder line.
+  const y0 = RIG.thighTopY, y1 = RIG.torsoTopY, h = y1 - y0;
+  const torso = (t: number): [number, number] => [
+    0.83 + 0.17 * sm(0.12, 0.72, t) - 0.03 * sm(0.9, 1, t),
+    0.9 + 0.1 * sm(0.15, 0.65, t),
+  ];
+  warpBand(root, only(j.leftShoulder, j.rightShoulder, j.leftHip, j.rightHip, j.headJoint), y0, y1, (t) => {
+    if (t >= 0) return torso(Math.min(1, t));
+    const k = sm(0, 1, (-t * h) / 0.55);
+    const b = torso(0);
+    return [lerp(b[0], 1, k), lerp(b[1], 1, k)];
+  }, seen);
+
+  // Head (helmets, hoods, visors and the face all ride it).
+  if (j.headJoint) {
+    warpBand(j.headJoint, only(), 0, RIG.headH, (t) => [
+      0.88 + 0.12 * sm(0.06, 0.5, t) - 0.04 * sm(0.82, 1, t),
+      0.92 + 0.08 * sm(0.06, 0.5, t) - 0.03 * sm(0.85, 1, t),
+    ], seen);
+  }
+
+  // Arms: upper arm in shoulder space, forearm in elbow space (the fist below
+  // the wrist eases back to full size).
+  for (const [sh, el] of [[j.leftShoulder, j.leftElbow], [j.rightShoulder, j.rightElbow]] as const) {
+    if (sh) warpBand(sh, only(el), -RIG.upperArmH, 0, (t) => { const s = 0.86 + 0.14 * sm(0, 0.85, t); return [s, s]; }, seen);
+    if (el) {
+      warpBand(el, only(), -RIG.foreArmH, 0, (t) => {
+        if (t < 0) { const s = lerp(0.8, 1, sm(0, 1, (-t * RIG.foreArmH) / 0.09)); return [s, s]; }
+        const s = 0.8 + 0.2 * sm(0.05, 0.9, t);
+        return [s, s];
+      }, seen);
+    }
+  }
+
+  // Thighs (hip → knee; the knee space — shin + boot — keeps its shape).
+  for (const [hip, knee] of [[j.leftHip, j.leftKnee], [j.rightHip, j.rightKnee]] as const) {
+    if (hip) warpBand(hip, only(knee), -KNEE_DROP, 0, (t) => [0.88 + 0.12 * sm(0, 0.9, t), 0.9 + 0.1 * sm(0, 0.9, t)], seen);
+  }
+
+  // ── FIT: how far this class's kit actually stands off the body ──
+  // A plate carrier + chest pouches stand ~0.3 proud of the chest; the hold
+  // rig (AvatarRig) pushes the shoulder pocket and the arms' clearance volume
+  // out by exactly this much, so guns and arms clear THIS model's gear.
+  const torsoStops = only(j.leftShoulder, j.rightShoulder, j.leftHip, j.rightHip, j.headJoint);
+  const fit: AvatarFit = { chestFront: RIG.torsoD / 2, waistFront: RIG.torsoD / 2, halfW: RIG.torsoW / 2 };
+  root.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const bb = new THREE.Box3();
+  const m4 = new THREE.Matrix4();
+  const chestY0 = RIG.beltTopY + 0.7, waistY1 = RIG.beltTopY + 0.9;
+  const visit = (o: THREE.Object3D) => {
+    for (const c of o.children) {
+      if (torsoStops.has(c)) continue;
+      const mesh = c as THREE.Mesh;
+      if (mesh.isMesh && mesh.geometry) {
+        if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+        bb.copy(mesh.geometry.boundingBox!).applyMatrix4(m4.multiplyMatrices(inv, mesh.matrixWorld));
+        // Front-facing kit only (backpacks / quivers don't block the arms).
+        if (bb.max.z > 0 && bb.min.z > -0.2) {
+          if (bb.max.y > chestY0 && bb.min.y < RIG.torsoTopY) fit.chestFront = Math.max(fit.chestFront, bb.max.z);
+          if (bb.max.y > RIG.beltTopY && bb.min.y < waistY1) fit.waistFront = Math.max(fit.waistFront, bb.max.z);
+        }
+        if (bb.max.y > chestY0 && bb.min.y < RIG.torsoTopY - 0.1 && bb.max.x - bb.min.x < RIG.torsoW + 0.4) {
+          fit.halfW = Math.max(fit.halfW, Math.abs(bb.max.x), Math.abs(bb.min.x));
+        }
+      }
+      visit(c);
+    }
+  };
+  visit(root);
+  fit.halfW = Math.min(fit.halfW, RIG.torsoW / 2 + 0.12);
+  (j as Record<string, unknown>).fit = fit;
+}
+
+/** Measured stand-off of a built class model's front kit (model units). */
+export interface AvatarFit { chestFront: number; waistFront: number; halfW: number }
+
 function attachJoints(root: THREE.Group, body: HumanoidBody): void {
   root.userData.joints = {
     leftShoulder: body.leftShoulder,

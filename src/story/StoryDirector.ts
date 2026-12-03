@@ -1,0 +1,1289 @@
+/**
+ * STORY DIRECTOR — plays one chapter inside a normal Solo run.
+ *
+ * The director owns the chapter's FLOW (which beat is live, objective
+ * progress, dialogue timing, the cinematic camera) and nothing else. Every
+ * effect on the world goes through the StoryHost that App.tsx implements, the
+ * same separation the RunContext uses: the director decides, App applies.
+ *
+ * Perf: ticked once per frame; React is only touched on transitions (new
+ * beat, new line, objective change). Per-frame numbers (timers, distances,
+ * the waypoint) go through refs the overlay reads directly.
+ */
+import * as THREE from 'three';
+import type { ClassId } from '../utils/CharacterModels';
+import type { Enemy } from '../types/game';
+import { CAST } from './storyCast';
+import {
+  applyEffects, evalCond, fillTokens, resolveAsker, resolveSpeaker,
+  type EvalCtx, type Flags, type Squad,
+} from './storyLogic';
+import type {
+  AirdropKind, Anchor, Beat, BossSpec, CamPose, Chapter, ChoiceOption, Line, Mix, Objective, Shot, Speaker,
+  StoryEnemy, ThrowableKey, Trickle, WeaponKey,
+} from './storyTypes';
+
+// ── What the chapter was launched with ─────────────────────────────────────
+export interface StoryLaunch {
+  slot: number;
+  chapterIndex: number;
+  chapter: Chapter;
+  lead: ClassId;
+  /** Beat index to resume at (0 = from the top). */
+  checkpoint: number;
+  flags: Flags;
+  /** The squad AS THIS CHAPTER SEES IT (team two swapped in for chapter 6). */
+  squad: Squad;
+  team: ClassId[];
+  difficulty: 'easy' | 'medium' | 'hard' | 'adaptive';
+  /** Player's atmosphere pick — story weather only applies on Auto. */
+  timeOfDay: 'day' | 'night' | 'auto';
+  /** World seed (fixed per chapter so a retry finds the same forest). */
+  seed: number;
+  /** Replaying a finished chapter: nothing is saved back to the campaign. */
+  replay?: boolean;
+}
+
+// ── UI views (plain data handed to React on transitions only) ───────────────
+export interface LineView {
+  key: number;
+  speaker: Speaker;
+  callsign: string;
+  role: string;
+  color: string;
+  text: string;
+  isLead: boolean;
+  /** Seconds this line stays up (drives the typewriter + timer bar). */
+  hold: number;
+  /** Shown as a cinematic subtitle rather than a radio card. */
+  cinematic: boolean;
+}
+export interface ObjectiveView {
+  key: number;
+  label: string;
+  kind: Objective['kind'];
+  /** Chapter number + title for the tracker header. */
+  chapter: string;
+}
+export interface TitleView { number: number; title: string; place: string; key: number }
+export interface ChoiceView {
+  key: number;
+  id: string;
+  prompt: string;
+  speaker: Speaker | null;
+  callsign: string;
+  color: string;
+  options: { id: string; label: string; detail: string }[];
+  /** Team pick: choose up to `pick` of these squadmates. */
+  team?: { pick: number; members: ClassId[] };
+}
+
+export interface StoryUiBridge {
+  objective(o: ObjectiveView | null): void;
+  line(l: LineView | null): void;
+  title(t: TitleView | null): void;
+  letterbox(on: boolean): void;
+  choice(c: ChoiceView | null): void;
+  prompt(text: string | null): void;
+  /** Objective complete / checkpoint toasts. */
+  toast(eyebrow: string, title: string, accent?: string): void;
+}
+
+/** Per-frame readouts the overlay polls via a ref (no React state). */
+export interface StoryLive {
+  progressText: string;
+  progressFrac: number;
+  /** -1 = hide the bar. */
+  progressShown: boolean;
+  waypoint: { x: number; y: number; z: number; label: string } | null;
+  /** Hint under the objective (e.g. "Get in the Mule"). */
+  hint: string;
+}
+
+/** Everything the director may ask of the game. */
+export interface StoryHost {
+  readonly ui: StoryUiBridge;
+  /** Player eye position (alias of camera.position — read only). */
+  readonly player: THREE.Vector3;
+  /** Player heading (radians): forward = (sin h, cos h). */
+  playerHeading(): number;
+  groundY(x: number, z: number): number;
+  clearSpot(x: number, z: number, minR: number, maxR: number): { x: number; z: number };
+  /** Nearest relay spire that is still broadcasting. */
+  spireNear(x: number, z: number): { x: number; z: number; index: number } | null;
+  silenceSpire(index: number): void;
+  /** Suppress a spire's field while its console is worked (restored if abandoned). */
+  dampSpire(index: number, on: boolean): void;
+  /** Make sure the player can do this objective (spikes for hijack, chips for hack). */
+  ensureKit(kind: 'hijack' | 'hack'): void;
+  /** Nearest scavenger site whose crates are still sealed. */
+  siteNear(x: number, z: number): { x: number; z: number } | null;
+  /** Running totals for this run (objectives count from their start). */
+  hijacks(): number;
+  hacks(): number;
+  /** ARK-07 network event; 'off' ends whatever is running. */
+  netEvent(kind: 'surge' | 'glitch' | 'off', intensity: number): void;
+  /** Allied artillery on the densest robot cluster. False when there is nothing to hit. */
+  barrage(): boolean;
+  /** Ammo boxes for the guns being carried. */
+  supply(): void;
+  /** A new objective: reopen the per-wave loot budgets (power-ups, throwables). */
+  lootWindow(): void;
+
+  /** Spawn n robots drawn from `mix` around the player. Returns how many spawned. */
+  spawn(n: number, mix: Mix | undefined, dist: [number, number], bearing: number | null, spread: number): number;
+  /** Spawn a named story boss at a spot; returns the enemies created. */
+  spawnBoss(spec: BossSpec, x: number, z: number): Enemy[];
+  hostiles(): number;
+  removeHostiles(): void;
+  setThreat(level: number): void;
+
+  heal(): void;
+  /** Give kit. `announce` = found mid-chapter (show the "Weapon unlocked" banner); false on resume/carry-in. */
+  grantArsenal(weapons: WeaponKey[], throwables?: Partial<Record<ThrowableKey, number>>, announce?: boolean): void;
+  airdrop(kind?: AirdropKind): void;
+  boom(x: number, z: number, n: number): void;
+  inJeep(): boolean;
+  jeep(): { x: number; z: number; heading: number } | null;
+  placeJeep(x: number, z: number, heading: number): void;
+  teleport(x: number, z: number, heading: number): void;
+  interactHeld(): boolean;
+  /** Label for the interact control ("F" / "the ACTION button"). */
+  interactLabel(): string;
+
+  /** `inPlace` = they are already with you (chapter start, checkpoint resume) — no run-in. */
+  squadJoin(ids: ClassId[], inPlace?: boolean): void;
+  /** Push a point out of every live relay-spire field (+ margin) — nobody respawns or holds inside one. */
+  outsideFields(x: number, z: number, margin: number): { x: number; z: number };
+  squadLeave(ids: ClassId[]): void;
+  squadFollowing(): ClassId[];
+
+  setCinematic(on: boolean): void;
+  setTimeScale(s: number): void;
+  /** Freeze the simulation (choices). */
+  setFrozen(on: boolean): void;
+  sound(name: string, volume?: number, rate?: number): void;
+  weather(state: 'clear' | 'mist' | 'overcast' | 'drizzle' | 'storm'): void;
+
+  props: StoryPropsApi;
+
+  checkpoint(c: { beat: number; label: string; flags: Flags; squad: Squad; team: ClassId[] }): void;
+  complete(c: { flags: Flags; squad: Squad; team: ClassId[] }): void;
+  fail(reason: string): void;
+  commend(id: string): void;
+}
+
+/** World markers the director shows (implemented in StoryProps.ts). */
+export interface StoryPropsApi {
+  beacon(x: number, z: number, color: number, radius: number): void;
+  clearBeacon(): void;
+  items(points: { x: number; z: number }[]): void;
+  takeItem(i: number): void;
+  clearItems(): void;
+}
+
+// ── Internal ────────────────────────────────────────────────────────────────
+interface Pt { x: number; z: number }
+
+interface ObjRun {
+  obj: Objective;
+  t: number;
+  point: Pt | null;
+  // assault
+  wave: number;
+  toSpawn: number;
+  spawnT: number;
+  gapT: number;
+  // hold / interact / survive / escape
+  progress: number;
+  // collect
+  items: Pt[];
+  taken: boolean[];
+  // boss
+  bosses: Enemy[];
+  // hijack / hack: the running total when the objective began
+  base: number;
+  revealed: boolean;
+  done: boolean;
+}
+
+interface CutRun {
+  shots: Shot[];
+  lines: LineView[];
+  shotIdx: number;
+  shotT: number;
+  lineIdx: number;
+  lineT: number;
+  titleT: number;
+  /** Freeze the anchors at the cut's start so a moving player doesn't drag the frame. */
+  reveal: boolean;
+  /** The player's heading when the cut began — player-anchored shots never swing with the mouse. */
+  heading: number;
+  revealTarget: THREE.Vector3 | null;
+  done: boolean;
+}
+
+const DEG = Math.PI / 180;
+/** Distance from a mast to its scan point (just outside the 55-unit field). */
+const SPIRE_EDGE = 64;
+const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const lineHold = (text: string, hold?: number) => hold ?? Math.max(2.6, Math.min(7.5, 1.5 + text.length * 0.048));
+
+const OBJECTIVE_ACCENT = '#2ee8b4';
+const BEACON_COLOR: Record<Objective['kind'], number> = {
+  reach: 0x2ee8b4, drive: 0xffb24a, assault: 0xff5a5f, hold: 0x5cc8ff, interact: 0xc084fc,
+  collect: 0xfbbf24, boss: 0xff4d5e, survive: 0xff5a5f, escape: 0xff7a33, hijack: 0x4c9dff, hack: 0x39ff14,
+};
+
+export class StoryDirector {
+  readonly chapter: Chapter;
+  readonly lead: ClassId;
+  readonly live: StoryLive = { progressText: '', progressFrac: 0, progressShown: false, waypoint: null, hint: '' };
+
+  private flags: Flags;
+  private squad: Squad;
+  private team: ClassId[];
+  private beats: Beat[];
+  private i = -1;
+  private beatT = 0;
+  private points = new Map<string, Pt>();
+  private start: Pt;
+  private startHeading: number;
+  private lastPoint: Pt;
+  private lineKey = 1;
+  private objKey = 1;
+
+  private radio: LineView[] = [];
+  private radioCur: LineView | null = null;
+  private radioT = 0;
+
+  private obj: ObjRun | null = null;
+  private trickle: Trickle | null = null;
+  private trickleT = 0;
+  private cut: CutRun | null = null;
+  private choiceOpen: { beat: Extract<Beat, { t: 'choice' }>; options: ChoiceOption[] } | null = null;
+  private waitT = 0;
+  private finished = false;
+  private failed = false;
+  private promptShown: string | null = null;
+  private threat: number;
+
+  // Cinematic camera output (read by App around the render call).
+  readonly camPos = new THREE.Vector3();
+  readonly camLook = new THREE.Vector3();
+  camFov = 0;
+  private _a = new THREE.Vector3();
+  private _b = new THREE.Vector3();
+  private _la = new THREE.Vector3();
+  private _lb = new THREE.Vector3();
+
+  private readonly launch: StoryLaunch;
+  private readonly host: StoryHost;
+
+  constructor(launch: StoryLaunch, host: StoryHost) {
+    this.launch = launch;
+    this.host = host;
+    this.chapter = launch.chapter;
+    this.lead = launch.lead;
+    this.flags = { ...launch.flags };
+    this.squad = { ...launch.squad };
+    this.team = [...launch.team];
+    this.beats = launch.chapter.beats;
+    this.threat = launch.chapter.threat;
+    this.start = { x: host.player.x, z: host.player.z };
+    this.startHeading = host.playerHeading();
+    this.lastPoint = { ...this.start };
+    host.setThreat(this.threat);
+    if (launch.checkpoint > 0) this.fastForward(launch.checkpoint);
+  }
+
+  // ── Public API (App) ──────────────────────────────────────────────────────
+  get isCinematic(): boolean { return this.cut !== null; }
+  get isChoiceOpen(): boolean { return this.choiceOpen !== null; }
+  get isFinished(): boolean { return this.finished; }
+  get currentFlags(): Flags { return this.flags; }
+  get currentSquad(): Squad { return this.squad; }
+  get currentTeam(): ClassId[] { return this.team; }
+  /** True while an interact objective wants the interact key (beats the jeep). */
+  get wantsInteract(): boolean { return this.promptShown !== null; }
+
+  /** Space / click / tap during a cutscene: next line. */
+  advance(): void {
+    const c = this.cut;
+    if (!c || c.reveal) return;
+    if (c.titleT > 0) { c.titleT = 0; this.host.ui.title(null); this.showCutLine(); return; }
+    if (c.lineT < 0.35) return; // a double press can't skip a line unread
+    c.lineIdx++;
+    c.lineT = 0;
+    this.showCutLine();
+  }
+
+  /**
+   * A short squad call-out ("Contact!", "Reloading!", "I'm down!") on the radio
+   * card. Dropped when the comms are busy so the script's own lines win.
+   */
+  bark(who: ClassId, text: string): void {
+    if (this.cut || this.choiceOpen || this.finished || this.radio.length > 1) return;
+    const v = this.view({ who, text, hold: Math.min(2.6, 1.2 + text.length * 0.035) }, false);
+    if (v) this.radio.push(v);
+  }
+
+  /** Esc / the SKIP button: end the cutscene now. */
+  skip(): void {
+    const c = this.cut;
+    if (!c || c.reveal) return;
+    c.done = true;
+  }
+
+  /** The player picked a choice option (or, for a team pick, the squadmates kept). */
+  choose(id: string, team?: ClassId[]): void {
+    const open = this.choiceOpen;
+    if (!open) return;
+    const beat = open.beat;
+    if (beat.team) {
+      const keep = new Set(team ?? []);
+      const leaving: ClassId[] = [];
+      for (const [cid, st] of Object.entries(this.squad) as [ClassId, string][]) {
+        if (st !== 'active' || cid === this.lead || keep.has(cid)) continue;
+        this.squad[cid] = 'away';
+        if (!this.team.includes(cid)) this.team.push(cid);
+        leaving.push(cid);
+      }
+      this.flags[`${beat.id}`] = keep.size;
+      if (leaving.length) this.host.squadLeave(leaving);
+    } else {
+      const opt = open.options.find((o) => o.id === id);
+      if (!opt) return;
+      this.flags[beat.id] = opt.id;
+      applyEffects(opt.effects, this.flags, this.squad, this.team, this.lead);
+      this.dropUnavailableSquad();
+    }
+    this.choiceOpen = null;
+    this.host.ui.choice(null);
+    this.host.setFrozen(false);
+    this.host.sound('story_choice', 0.7);
+    this.nextBeat();
+  }
+
+  /** Per sim frame. `dt` follows slow-mo; `rawDt` doesn't (cutscenes, dialogue). */
+  tick(dt: number, rawDt: number): void {
+    if (this.finished || this.failed) return;
+    this.tickRadio(rawDt);
+    if (this.choiceOpen) return;
+    if (this.cut) { this.tickCut(rawDt); return; }
+    // First tick: start at beat 0, or right AFTER the checkpoint a resumed
+    // chapter fast-forwarded to (fastForward leaves `i` on that checkpoint).
+    if (!this.started) { this.started = true; this.nextBeat(); }
+    this.beatT += dt;
+    const beat = this.beats[this.i];
+    if (!beat) return;
+    switch (beat.t) {
+      case 'radio':
+        if (!beat.wait || (this.radio.length === 0 && !this.radioCur)) this.nextBeat();
+        break;
+      case 'wait':
+        this.waitT -= dt;
+        if (this.waitT <= 0) this.nextBeat();
+        break;
+      case 'obj':
+        this.tickObjective(dt);
+        break;
+      default:
+        break;
+    }
+  }
+
+  /** Writes the cinematic camera pose. Returns false when the player's view is live. */
+  cameraPose(): boolean {
+    return this.cut !== null && this.camFov > 0;
+  }
+
+  // ── Beats ─────────────────────────────────────────────────────────────────
+  private ctx(): EvalCtx { return { flags: this.flags, squad: this.squad, lead: this.lead, team: this.team }; }
+
+  /** Display text as the player's Warden reads it (self-aware tokens filled in). */
+  private say(text: string): string {
+    return fillTokens(text, this.lead, this.host.interactLabel(), this.flags);
+  }
+
+  /** A boss/elite spec with its banner text filled in for this protagonist. */
+  private bossSpec(s: BossSpec): BossSpec {
+    return { ...s, name: this.say(s.name), tag: this.say(s.tag), blurb: this.say(s.blurb) };
+  }
+
+  private nextBeat(): void {
+    for (;;) {
+      this.i++;
+      this.beatT = 0;
+      const b = this.beats[this.i];
+      if (!b) { this.finish(); return; }
+      if (!evalCond(b.when, this.ctx())) continue;
+      if (this.enter(b)) return; // the beat runs over time
+    }
+  }
+
+  /** Start a beat. Returns true when it stays live (needs ticking), false when instant. */
+  private enter(b: Beat): boolean {
+    const h = this.host;
+    switch (b.t) {
+      case 'weather':
+        if (this.launch.timeOfDay === 'auto') h.weather(b.state);
+        return false;
+      case 'cut':
+        this.startCut(b.shots, b.lines, b.title === true);
+        return true;
+      case 'reveal': {
+        const target = this.revealTarget(b.target);
+        if (!target) return false;
+        this.startReveal(target, b.dur, b.line);
+        return true;
+      }
+      case 'radio':
+        for (const l of b.lines) this.queueRadio(l);
+        return b.wait === true;
+      case 'obj':
+        this.startObjective(b.obj);
+        return true;
+      case 'choice':
+        return this.openChoice(b);
+      case 'set':
+        applyEffects(b.effects, this.flags, this.squad, this.team, this.lead);
+        this.dropUnavailableSquad();
+        return false;
+      case 'checkpoint': {
+        h.checkpoint({ beat: this.i + 1, label: b.label, flags: { ...this.flags }, squad: { ...this.squad }, team: [...this.team] });
+        h.ui.toast('Checkpoint', b.label, '#5cc8ff');
+        return false;
+      }
+      case 'jeep': {
+        const p = b.at ? this.resolve(b.at, true) : this.resolve({ k: 'here' }, true);
+        if (b.point) this.points.set(b.point, p);
+        h.placeJeep(p.x, p.z, this.startHeading);
+        return false;
+      }
+      case 'join':
+        this.join(b.who, b.max, b.force === true);
+        return false;
+      case 'leave': {
+        const who = b.who.filter((id) => id !== this.lead);
+        if (who.length) h.squadLeave(who);
+        return false;
+      }
+      case 'arsenal': {
+        // New guns get the host's "Weapon unlocked" banner; throwables a kit toast.
+        h.grantArsenal(b.add, b.throwables, true);
+        const kit = Object.entries(b.throwables ?? {}).filter(([, n]) => (n ?? 0) > 0)
+          .map(([k, n]) => `${THROWABLE_NAMES[k as ThrowableKey] ?? k} ×${n}`);
+        if (kit.length) h.ui.toast('Kit', kit.join(' · '), '#fbbf24');
+        return false;
+      }
+      case 'heal': h.heal(); return false;
+      case 'airdrop': h.airdrop(b.kind); return false;
+      case 'supply': h.supply(); return false;
+      case 'barrage':
+        if (h.barrage()) h.ui.toast('Allied artillery', 'Shells inbound', '#ff7a33');
+        return false;
+      case 'net':
+        h.netEvent(b.kind, b.intensity ?? 0.8);
+        return false;
+      case 'boom': {
+        const p = this.resolve(b.at, false);
+        h.boom(p.x, p.z, b.n);
+        return false;
+      }
+      case 'clear': h.removeHostiles(); return false;
+      case 'commend': h.commend(b.id); return false;
+      case 'wait': this.waitT = b.s; return true;
+      case 'end': this.finish(); return true;
+    }
+    return false;
+  }
+
+  private finish(): void {
+    if (this.finished) return;
+    this.finished = true;
+    this.clearObjective();
+    this.host.complete({ flags: { ...this.flags }, squad: { ...this.squad }, team: [...this.team] });
+  }
+
+  /**
+   * Resume at a checkpoint: replay the STRUCTURE of every earlier beat
+   * (points, the Mule, the squad, the arsenal, weather) without the drama.
+   * Flags and squad come from the checkpoint snapshot, so choices and `set`
+   * beats are not re-applied.
+   */
+  private fastForward(to: number): void {
+    let jeepPlaced = false;
+    const weapons: WeaponKey[] = [];
+    const throwables: Partial<Record<ThrowableKey, number>> = {};
+    let weather: Extract<Beat, { t: 'weather' }>['state'] | null = null;
+    let net: Extract<Beat, { t: 'net' }> | null = null;
+    let respawn: Pt | null = null;
+    const following: ClassId[] = [];
+    for (let k = 0; k < to && k < this.beats.length; k++) {
+      const b = this.beats[k];
+      if (!evalCond(b.when, this.ctx())) continue;
+      switch (b.t) {
+        case 'obj': {
+          const o = b.obj;
+          if ('at' in o && o.at) {
+            const p = this.resolve(o.at, false);
+            if ('point' in o && o.point) this.points.set(o.point, p);
+            this.lastPoint = p;
+          }
+          break;
+        }
+        case 'jeep': {
+          const p = b.at ? this.resolve(b.at, false) : { ...this.lastPoint };
+          if (b.point) this.points.set(b.point, p);
+          jeepPlaced = true;
+          break;
+        }
+        case 'join': {
+          const cap = this.chapter.maxCompanions;
+          let added = 0;
+          for (const id of b.who) {
+            if (b.max !== undefined && added >= b.max) break;
+            if (id === this.lead || this.squad[id] !== 'active' || following.includes(id)) continue;
+            if (following.length >= cap) { if (!b.force) break; following.pop(); }
+            following.push(id);
+            added++;
+          }
+          break;
+        }
+        case 'leave':
+          for (const id of b.who) { const at = following.indexOf(id); if (at >= 0) following.splice(at, 1); }
+          break;
+        case 'arsenal':
+          for (const w of b.add) if (!weapons.includes(w)) weapons.push(w);
+          for (const [kk, n] of Object.entries(b.throwables ?? {})) throwables[kk as ThrowableKey] = (throwables[kk as ThrowableKey] ?? 0) + (n ?? 0);
+          break;
+        case 'weather': weather = b.state; break;
+        case 'net': net = b; break;
+        case 'checkpoint':
+          respawn = b.at ? this.points.get(b.at) ?? null : null;
+          break;
+        default: break;
+      }
+    }
+    const h = this.host;
+    if (weather && this.launch.timeOfDay === 'auto') h.weather(weather);
+    if (net && net.kind !== 'off') h.netEvent(net.kind, net.intensity ?? 0.8);
+    if (weapons.length || Object.keys(throwables).length) h.grantArsenal(weapons, throwables);
+    const at = respawn ?? this.lastPoint;
+    const safe = h.outsideFields(at.x, at.z, 12);
+    const spot = h.clearSpot(safe.x, safe.z, 0, 6);
+    h.teleport(spot.x, spot.z, this.startHeading);
+    if (jeepPlaced) {
+      const js = h.clearSpot(spot.x + Math.sin(this.startHeading + Math.PI / 2) * 9, spot.z + Math.cos(this.startHeading + Math.PI / 2) * 9, 0, 6);
+      h.placeJeep(js.x, js.z, this.startHeading);
+    }
+    const alive = following.filter((id) => this.squad[id] === 'active' && id !== this.lead);
+    if (alive.length) h.squadJoin(alive, true);
+    this.i = to - 1;
+  }
+
+  private join(who: ClassId[], max: number | undefined, force: boolean): void {
+    const h = this.host;
+    const following = h.squadFollowing();
+    const cap = this.chapter.maxCompanions;
+    const add: ClassId[] = [];
+    for (const id of who) {
+      if (max !== undefined && add.length >= max) break;
+      if (id === this.lead || this.squad[id] !== 'active' || following.includes(id) || add.includes(id)) continue;
+      if (following.length + add.length >= cap) {
+        if (!force) break;
+        const bump = following[following.length - 1];
+        if (bump) { h.squadLeave([bump]); following.pop(); }
+        else break;
+      }
+      add.push(id);
+    }
+    // Before the chapter's first objective the squad arrived with you.
+    if (add.length) h.squadJoin(add, this.objKey === 0);
+  }
+
+  /** Anyone who stopped being active (injured, lost, sent away) leaves the field. */
+  private dropUnavailableSquad(): void {
+    const out = this.host.squadFollowing().filter((id) => this.squad[id] !== 'active');
+    if (out.length) this.host.squadLeave(out);
+  }
+
+  // ── Anchors ───────────────────────────────────────────────────────────────
+  private polar(base: Pt, d: number, bDeg: number): Pt {
+    const a = this.startHeading - bDeg * DEG;
+    return { x: base.x + Math.sin(a) * d, z: base.z + Math.cos(a) * d };
+  }
+
+  private resolve(a: Anchor, snapClear: boolean): Pt {
+    let p: Pt;
+    switch (a.k) {
+      case 'start': p = this.polar(this.start, a.d, a.b); break;
+      case 'from': p = this.polar(this.points.get(a.id) ?? this.lastPoint, a.d, a.b); break;
+      case 'point': return { ...(this.points.get(a.id) ?? this.lastPoint) };
+      case 'spire': {
+        const s = this.host.spireNear(this.host.player.x, this.host.player.z);
+        if (s) {
+          // Stand at the spire's base console, on the side facing the player.
+          const dx = this.host.player.x - s.x, dz = this.host.player.z - s.z;
+          const len = Math.hypot(dx, dz) || 1;
+          p = { x: s.x + (dx / len) * 7, z: s.z + (dz / len) * 7 };
+          this.spireIndex = s.index;
+          return p;
+        }
+        p = this.polar(this.lastPoint, a.d ?? 90, a.b ?? 0);
+        break;
+      }
+      case 'spireEdge': {
+        // Just outside the nearest mast's field, on the player's side — close
+        // enough to read it, far enough not to cook.
+        const s = this.host.spireNear(this.host.player.x, this.host.player.z);
+        if (s) {
+          const dx = this.host.player.x - s.x, dz = this.host.player.z - s.z;
+          const len = Math.hypot(dx, dz) || 1;
+          p = { x: s.x + (dx / len) * SPIRE_EDGE, z: s.z + (dz / len) * SPIRE_EDGE };
+          const c = snapClear ? this.host.clearSpot(p.x, p.z, 0, 8) : p;
+          return this.host.outsideFields(c.x, c.z, 6);
+        }
+        p = this.polar(this.lastPoint, 140, 0);
+        break;
+      }
+      case 'jeep': { const j = this.host.jeep(); p = j ? { x: j.x, z: j.z } : { x: this.host.player.x, z: this.host.player.z }; break; }
+      case 'site': {
+        const s = this.host.siteNear(this.host.player.x, this.host.player.z);
+        if (s) return { x: s.x, z: s.z };
+        p = this.polar(this.lastPoint, a.d ?? 140, a.b ?? 0);
+        break;
+      }
+      case 'here':
+      default: {
+        // Beside the player (for the Mule: off to the right, clear of trees).
+        const hd = this.host.playerHeading();
+        p = { x: this.host.player.x + Math.sin(hd - Math.PI / 2) * 9, z: this.host.player.z + Math.cos(hd - Math.PI / 2) * 9 };
+        break;
+      }
+    }
+    const c = snapClear ? this.host.clearSpot(p.x, p.z, 0, 8) : p;
+    // Objective points, checkpoints and respawns never sit inside a relay field.
+    return a.k === 'jeep' ? c : this.host.outsideFields(c.x, c.z, 12);
+  }
+  private spireIndex = -1;
+  private started = false;
+
+  // ── Dialogue ──────────────────────────────────────────────────────────────
+  private view(l: Line, cinematic: boolean): LineView | null {
+    if (!evalCond(l.when, this.ctx())) return null;
+    const sp = resolveSpeaker(l, this.ctx());
+    if (!sp) return null;
+    const text = this.say(l.text);
+    let callsign: string, role: string, color: string;
+    if (sp === 'ark') { callsign = 'ARK://'; role = 'Autonomous Reclamation Kernel'; color = '#ff4d5e'; }
+    else if (sp === 'narrator') { callsign = ''; role = ''; color = '#e7efe9'; }
+    else { const p = CAST[sp as ClassId]; callsign = p.callsign; role = p.role; color = p.color; }
+    return {
+      key: this.lineKey++, speaker: sp, callsign, role, color, text,
+      isLead: sp === this.lead, hold: lineHold(text, l.hold), cinematic,
+    };
+  }
+
+  private queueRadio(l: Line): void {
+    const v = this.view(l, false);
+    if (v) this.radio.push(v);
+  }
+
+  private tickRadio(rawDt: number): void {
+    if (this.cut) return; // the cutscene owns the dialogue line while it runs
+    if (this.radioCur) {
+      this.radioT += rawDt;
+      if (this.radioT >= this.radioCur.hold) {
+        this.radioCur = null;
+        this.host.ui.line(null);
+      }
+      return;
+    }
+    const next = this.radio.shift();
+    if (!next) return;
+    this.radioCur = next;
+    this.radioT = 0;
+    this.host.ui.line(next);
+    this.host.sound(next.speaker === 'ark' ? 'story_ark' : 'radio_in', next.speaker === 'ark' ? 0.55 : 0.45,
+      next.speaker === 'ark' || next.speaker === 'narrator' ? 1 : CAST[next.speaker as ClassId]?.pitch ?? 1);
+  }
+
+  // ── Cutscenes ─────────────────────────────────────────────────────────────
+  private startCut(shots: Shot[], lines: Line[], title: boolean): void {
+    // A radio line in flight hands over to the cutscene.
+    this.radioCur = null;
+    this.host.ui.line(null);
+    const views: LineView[] = [];
+    for (const l of lines) { const v = this.view(l, true); if (v) views.push(v); }
+    this.cut = {
+      shots, lines: views, shotIdx: 0, shotT: 0, lineIdx: 0, lineT: 0,
+      titleT: title ? 4.2 : 0, reveal: false, revealTarget: null, done: false, heading: this.host.playerHeading(),
+    };
+    this.host.setCinematic(true);
+    this.host.ui.letterbox(true);
+    this.clearPrompt();
+    if (title) {
+      this.host.ui.title({ number: this.chapter.number, title: this.chapter.title, place: this.chapter.place, key: this.lineKey++ });
+      this.host.sound('story_title', 0.8);
+    } else {
+      this.showCutLine();
+    }
+    this.poseCamera(0);
+  }
+
+  private startReveal(target: THREE.Vector3, dur: number, line?: Line): void {
+    this.cut = {
+      shots: [{ dur, from: { a: 'boss', d: 16, b: 35, h: 5, lookH: 5 }, to: { a: 'boss', d: 11, b: 10, h: 3.5, lookH: 6 } }],
+      lines: [], shotIdx: 0, shotT: 0, lineIdx: 0, lineT: 0, titleT: 0, reveal: true, revealTarget: target.clone(), done: false,
+      heading: this.host.playerHeading(),
+    };
+    if (line) { const v = this.view(line, true); if (v) { v.hold = dur; this.cut.lines.push(v); } }
+    this.host.setCinematic(true);
+    this.host.setTimeScale(0.25);
+    this.host.ui.letterbox(true);
+    this.host.sound('boss_roar', 0.7, 0.9);
+    this.showCutLine();
+    this.poseCamera(0);
+  }
+
+  private showCutLine(): void {
+    const c = this.cut;
+    if (!c) return;
+    const l = c.lines[c.lineIdx] ?? null;
+    this.host.ui.line(l);
+    if (l) this.host.sound(l.speaker === 'ark' ? 'story_ark' : 'radio_in', 0.3,
+      l.speaker === 'ark' || l.speaker === 'narrator' ? 1 : CAST[l.speaker as ClassId]?.pitch ?? 1);
+  }
+
+  private tickCut(rawDt: number): void {
+    const c = this.cut!;
+    if (c.titleT > 0) {
+      c.titleT -= rawDt;
+      if (c.titleT <= 0) { this.host.ui.title(null); this.showCutLine(); }
+    } else if (c.lineIdx < c.lines.length) {
+      c.lineT += rawDt;
+      if (c.lineT >= c.lines[c.lineIdx].hold) { c.lineIdx++; c.lineT = 0; this.showCutLine(); }
+    }
+    // Shots
+    const shot = c.shots[c.shotIdx];
+    if (shot) {
+      c.shotT += rawDt;
+      if (c.shotT >= shot.dur && c.shotIdx < c.shots.length - 1) { c.shotIdx++; c.shotT = 0; }
+    }
+    const shotsDone = !shot || (c.shotIdx >= c.shots.length - 1 && c.shotT >= (c.shots[c.shotIdx]?.dur ?? 0));
+    const linesDone = c.titleT <= 0 && c.lineIdx >= c.lines.length;
+    this.poseCamera(shot ? Math.min(1, c.shotT / shot.dur) : 1);
+    if (c.done || (shotsDone && linesDone)) this.endCut();
+  }
+
+  private endCut(): void {
+    const wasReveal = this.cut?.reveal === true;
+    this.cut = null;
+    this.camFov = 0;
+    this.host.ui.title(null);
+    this.host.ui.line(null);
+    this.host.ui.letterbox(false);
+    this.host.setCinematic(false);
+    if (wasReveal) { this.host.setTimeScale(1); return; } // a reveal sits inside a live objective
+    this.nextBeat();
+  }
+
+  private anchorFrame(pose: CamPose, out: THREE.Vector3): number {
+    // Returns the anchor's heading and writes its ground position into `out`.
+    const h = this.host;
+    const heading = this.cut ? this.cut.heading : h.playerHeading();
+    if (pose.a === 'player') { out.set(h.player.x, 0, h.player.z); return heading; }
+    if (pose.a === 'jeep') {
+      const j = h.jeep();
+      if (j) { out.set(j.x, 0, j.z); return j.heading; }
+      out.set(h.player.x, 0, h.player.z); return heading;
+    }
+    if (pose.a === 'boss') {
+      const t = this.cut?.revealTarget;
+      if (t) {
+        out.set(t.x, 0, t.z);
+        return Math.atan2(h.player.x - t.x, h.player.z - t.z);
+      }
+    }
+    if (pose.a === 'start') { out.set(this.start.x, 0, this.start.z); return this.startHeading; }
+    let p: Pt | null = null;
+    if (pose.a === 'objective') p = this.obj?.point ?? this.lastPoint;
+    else if (pose.a.startsWith('point:')) p = this.points.get(pose.a.slice(6)) ?? this.lastPoint;
+    if (p) {
+      out.set(p.x, 0, p.z);
+      return Math.atan2(h.player.x - p.x, h.player.z - p.z);
+    }
+    out.set(h.player.x, 0, h.player.z);
+    return heading;
+  }
+
+  private posePoint(pose: CamPose, pos: THREE.Vector3, look: THREE.Vector3): void {
+    let heading = this.anchorFrame(pose, look);
+    const g = this.host.groundY(look.x, look.z);
+    const ax = look.x, az = look.z;
+    let lookGround = g;
+    if (pose.look) {
+      // Orbit `a`, look at `look`: bearing 0 faces the target, 180 is behind.
+      this.anchorFrame({ a: pose.look, d: 0, b: 0, h: 0 }, this._lt);
+      heading = Math.atan2(this._lt.x - ax, this._lt.z - az);
+      lookGround = this.host.groundY(this._lt.x, this._lt.z);
+      look.set(this._lt.x, 0, this._lt.z);
+    }
+    const a = heading - pose.b * DEG;
+    pos.set(ax + Math.sin(a) * pose.d, 0, az + Math.cos(a) * pose.d);
+    const camGround = this.host.groundY(pos.x, pos.z);
+    pos.y = Math.max(camGround + 1.4, g + pose.h);
+    look.y = lookGround + (pose.lookH ?? 4);
+  }
+  private _lt = new THREE.Vector3();
+
+  private poseCamera(t: number): void {
+    const c = this.cut;
+    if (!c) return;
+    const shot = c.shots[c.shotIdx];
+    if (!shot) return;
+    this.posePoint(shot.from, this._a, this._la);
+    if (shot.to) {
+      this.posePoint(shot.to, this._b, this._lb);
+      const k = easeInOut(t);
+      this.camPos.copy(this._a).lerp(this._b, k);
+      this.camLook.copy(this._la).lerp(this._lb, k);
+    } else {
+      this.camPos.copy(this._a);
+      this.camLook.copy(this._la);
+    }
+    this.camFov = shot.fov ?? 52;
+  }
+
+  private revealTarget(kind: 'boss' | 'objective' | 'jeep'): THREE.Vector3 | null {
+    if (kind === 'jeep') { const j = this.host.jeep(); return j ? new THREE.Vector3(j.x, 0, j.z) : null; }
+    if (kind === 'objective') { const p = this.obj?.point; return p ? new THREE.Vector3(p.x, 0, p.z) : null; }
+    const b = this.obj?.bosses.find((e) => !e.dead);
+    return b ? b.mesh.position.clone() : null;
+  }
+
+  // ── Choices ───────────────────────────────────────────────────────────────
+  private openChoice(b: Extract<Beat, { t: 'choice' }>): boolean {
+    const ctx = this.ctx();
+    // The decision is the player's: it is put to them by a squadmate, never by
+    // their own Warden.
+    const asker = resolveAsker(b.who, ctx);
+    const persona = asker && asker !== 'ark' ? CAST[asker] : null;
+    let team: ChoiceView['team'];
+    let options: ChoiceOption[] = [];
+    if (b.team) {
+      const members = (Object.keys(this.squad) as ClassId[]).filter((id) => id !== this.lead && this.squad[id] === 'active');
+      if (members.length === 0) return false; // nobody to split — the squad stays together
+      const pick = Math.min(b.team.pick, Math.max(0, members.length - 1));
+      team = { pick, members };
+    } else {
+      options = b.options.filter((o) => evalCond(o.when, ctx));
+      if (options.length === 0) return false;
+    }
+    this.choiceOpen = { beat: b, options };
+    this.clearPrompt();
+    this.host.setFrozen(true);
+    this.host.sound('story_choice', 0.6, 0.8);
+    this.host.ui.choice({
+      key: this.lineKey++, id: b.id,
+      prompt: this.say(b.prompt),
+      speaker: asker, callsign: asker === 'ark' ? 'ARK://' : persona?.callsign ?? '',
+      color: asker === 'ark' ? '#ff4d5e' : persona?.color ?? '#2ee8b4',
+      options: options.map((o) => ({ id: o.id, label: this.say(o.label), detail: this.say(o.detail) })),
+      team,
+    });
+    return true;
+  }
+
+  // ── Objectives ────────────────────────────────────────────────────────────
+  private startObjective(o: Objective): void {
+    const run: ObjRun = {
+      obj: o, t: 0, point: null, wave: 0, toSpawn: 0, spawnT: 0, gapT: 0, progress: 0,
+      items: [], taken: [], bosses: [], revealed: false, done: false, base: 0,
+    };
+    this.spireIndex = -1;
+    this.host.lootWindow();
+    if (o.kind === 'hijack') { run.base = this.host.hijacks(); this.host.ensureKit('hijack'); }
+    if (o.kind === 'hack') { run.base = this.host.hacks(); this.host.ensureKit('hack'); }
+    if ('at' in o && o.at) {
+      run.point = this.resolve(o.at, o.kind !== 'hold');
+      if ('point' in o && o.point) this.points.set(o.point, run.point);
+      this.lastPoint = run.point;
+    }
+    this.trickle = 'trickle' in o ? o.trickle ?? null : o.kind === 'boss' ? o.adds ?? null : null;
+    this.trickleT = this.trickle ? this.trickle.every * 0.5 : 0;
+    const h = this.host;
+    switch (o.kind) {
+      case 'assault':
+        this.startWave(run);
+        break;
+      case 'collect':
+        run.items = o.items.map((a) => this.resolve(a, true));
+        run.taken = run.items.map(() => false);
+        h.props.items(run.items);
+        break;
+      case 'boss': {
+        const hd = h.playerHeading();
+        const d = o.boss.dist ?? 45;
+        const spot = h.clearSpot(h.player.x + Math.sin(hd) * d, h.player.z + Math.cos(hd) * d, 0, 10);
+        run.point = spot;
+        run.bosses = h.spawnBoss(this.bossSpec(o.boss), spot.x, spot.z);
+        if (run.bosses.length === 0) { run.done = true; break; }
+        if (o.reveal) {
+          run.revealed = true;
+          this.obj = run;
+          this.startReveal(run.bosses[0].mesh.position, 2.8, o.reveal);
+        }
+        break;
+      }
+      default: break;
+    }
+    if (run.point && o.kind !== 'boss' && o.kind !== 'assault' && o.kind !== 'survive') {
+      h.props.beacon(run.point.x, run.point.z, BEACON_COLOR[o.kind], 'radius' in o && o.radius ? o.radius : o.kind === 'interact' ? 6 : 16);
+    }
+    if (o.kind === 'interact' && this.spireIndex >= 0) this.host.dampSpire(this.spireIndex, true);
+    this.obj = run;
+    this.objKey++;
+    h.ui.objective({ key: this.objKey, label: this.say(o.label), kind: o.kind, chapter: `Chapter ${this.chapter.number} · ${this.chapter.title}` });
+    h.sound('story_objective', 0.5);
+    this.live.hint = '';
+    this.updateLive(run);
+  }
+
+  private startWave(run: ObjRun): void {
+    const o = run.obj as Extract<Objective, { kind: 'assault' }>;
+    const w = o.waves[run.wave];
+    if (!w) return;
+    run.toSpawn = w.count;
+    run.spawnT = 0;
+    this.host.setThreat(this.threat + run.wave);
+    if (w.elite) {
+      const hd = this.host.playerHeading();
+      const spot = this.host.clearSpot(this.host.player.x + Math.sin(hd) * 48, this.host.player.z + Math.cos(hd) * 48, 0, 10);
+      run.bosses.push(...this.host.spawnBoss(this.bossSpec(w.elite), spot.x, spot.z));
+    }
+  }
+
+  private tickObjective(dt: number): void {
+    const run = this.obj;
+    if (!run) return;
+    const o = run.obj;
+    const h = this.host;
+    run.t += dt;
+    const px = h.player.x, pz = h.player.z;
+    const distTo = (p: Pt | null) => (p ? Math.hypot(px - p.x, pz - p.z) : Infinity);
+    this.tickTrickle(dt, run);
+
+    switch (o.kind) {
+      case 'reach': {
+        if (distTo(run.point) <= (o.radius ?? 14)) run.done = true;
+        break;
+      }
+      case 'drive': {
+        const j = h.jeep();
+        const r = o.radius ?? 24;
+        const jd = j && run.point ? Math.hypot(j.x - run.point.x, j.z - run.point.z) : Infinity;
+        if (jd <= r && (h.inJeep() || distTo(run.point) <= r)) run.done = true;
+        this.live.hint = h.inJeep() ? '' : j ? 'Get in the Mule' : '';
+        break;
+      }
+      case 'assault': {
+        const w = o.waves[run.wave];
+        if (!w) { run.done = true; break; }
+        if (run.gapT > 0) {
+          run.gapT -= dt;
+          if (run.gapT <= 0) this.startWave(run);
+          break;
+        }
+        if (run.toSpawn > 0) {
+          run.spawnT -= dt;
+          if (run.spawnT <= 0) {
+            const opening = run.toSpawn === w.count;
+            const n = Math.min(run.toSpawn, opening ? Math.max(3, Math.ceil(w.count * 0.5)) : 2 + Math.floor(Math.random() * 2));
+            const got = h.spawn(n, w.mix, w.dist ?? [40, 62], this.bearingFor(w.from ?? 'around', run), Math.PI * 2);
+            run.toSpawn -= got > 0 ? got : 0;
+            // The pool may refuse (cap); retry shortly rather than stall.
+            run.spawnT = got > 0 ? 2.6 : 1.0;
+            if (got === 0 && h.hostiles() === 0) run.toSpawn = Math.max(0, run.toSpawn - n);
+          }
+        } else if (h.hostiles() === 0 && run.bosses.every((b) => b.dead)) {
+          run.wave++;
+          run.bosses = [];
+          if (run.wave >= o.waves.length) { run.done = true; break; }
+          run.gapT = o.gap ?? 4;
+          h.ui.toast('Wave cleared', `${run.wave} / ${o.waves.length}`, '#ff5a5f');
+          h.sound('waveComplete', 0.55);
+        }
+        break;
+      }
+      case 'hold': {
+        const inside = distTo(run.point) <= o.radius * 1.12;
+        if (inside) run.progress += dt;
+        this.live.hint = inside ? '' : 'Get back to the area!';
+        if (run.progress >= o.seconds) run.done = true;
+        break;
+      }
+      case 'interact': {
+        const near = distTo(run.point) <= 7.5;
+        const text = near ? this.say(o.prompt) : null;
+        if (text !== this.promptShown) { this.promptShown = text; h.ui.prompt(text); }
+        if (near && h.interactHeld() && !h.inJeep()) {
+          run.progress += dt;
+          if (Math.floor(run.progress * 3) !== Math.floor((run.progress - dt) * 3)) h.sound('story_tick', 0.25, 0.8 + (run.progress / o.seconds) * 0.6);
+        }
+        this.live.hint = near ? '' : 'Get to the marker';
+        if (run.progress >= o.seconds) {
+          run.done = true;
+          if (this.spireIndex >= 0) { h.silenceSpire(this.spireIndex); this.spireIndex = -1; }
+        }
+        break;
+      }
+      case 'collect': {
+        for (let k = 0; k < run.items.length; k++) {
+          if (run.taken[k]) continue;
+          if (distTo(run.items[k]) <= 5) {
+            run.taken[k] = true;
+            h.props.takeItem(k);
+            h.sound('powerUp', 0.7, 1.2);
+            h.ui.toast(o.item, `${run.taken.filter(Boolean).length} / ${run.items.length}`, '#fbbf24');
+          }
+        }
+        if (run.taken.every(Boolean)) run.done = true;
+        break;
+      }
+      case 'boss': {
+        if (run.bosses.length > 0 && run.bosses.every((b) => b.dead || b.health <= 0)) run.done = true;
+        break;
+      }
+      case 'survive': {
+        run.progress += dt;
+        if (run.progress >= o.seconds) run.done = true;
+        break;
+      }
+      case 'hijack':
+      case 'hack': {
+        run.progress = (o.kind === 'hijack' ? h.hijacks() : h.hacks()) - run.base;
+        if (run.progress >= o.count) run.done = true;
+        // Never a dead end: top the kit back up every 20 s while it's open.
+        run.spawnT -= dt;
+        if (run.spawnT <= 0) { run.spawnT = 20; h.ensureKit(o.kind); }
+        this.live.hint = o.kind === 'hijack' ? 'Pick the Hijack spike, throw it at a robot' : 'Fire a Subverter chip at a robot';
+        break;
+      }
+      case 'escape': {
+        run.progress += dt;
+        if (distTo(run.point) <= (o.radius ?? 26)) { run.done = true; break; }
+        if (run.progress >= o.seconds) {
+          this.failed = true;
+          this.clearObjective();
+          h.fail('You didn’t get clear in time.');
+          return;
+        }
+        break;
+      }
+    }
+
+    this.updateLive(run);
+    if (run.done) this.completeObjective();
+  }
+
+  private bearingFor(mode: 'around' | 'ahead' | 'behind' | 'objective', run: ObjRun | null): number | null {
+    const h = this.host;
+    const p = run?.point ?? null;
+    // Spawner bearing convention: position = (cos a, sin a) · dist.
+    let hd = h.playerHeading();
+    if (p && (mode === 'ahead' || mode === 'objective')) hd = Math.atan2(p.x - h.player.x, p.z - h.player.z);
+    if (h.inJeep()) { const j = h.jeep(); if (j && mode === 'ahead' && !p) hd = j.heading; }
+    switch (mode) {
+      case 'ahead':
+      case 'objective': return Math.atan2(Math.cos(hd), Math.sin(hd));
+      case 'behind': return Math.atan2(-Math.cos(hd), -Math.sin(hd));
+      default: return null;
+    }
+  }
+
+  private tickTrickle(dt: number, run: ObjRun): void {
+    const t = this.trickle;
+    if (!t) return;
+    this.trickleT -= dt;
+    if (this.trickleT > 0) return;
+    this.trickleT = t.every * (0.8 + Math.random() * 0.4);
+    if (this.host.hostiles() >= t.cap) return;
+    const mode = t.from ?? 'around';
+    const bearing = this.bearingFor(mode, run);
+    const spread = bearing === null ? Math.PI * 2 : 1.2;
+    this.host.spawn(Math.min(t.batch, t.cap - this.host.hostiles()), t.mix, t.dist ?? [42, 66], bearing, spread);
+  }
+
+  private updateLive(run: ObjRun): void {
+    const o = run.obj;
+    const live = this.live;
+    const p = run.point;
+    live.progressShown = false;
+    switch (o.kind) {
+      case 'reach':
+      case 'drive':
+      case 'escape': {
+        const d = p ? Math.hypot(this.host.player.x - p.x, this.host.player.z - p.z) : 0;
+        if (o.kind === 'escape') {
+          const left = Math.max(0, o.seconds - run.progress);
+          live.progressText = `${left.toFixed(1)}s`;
+          live.progressFrac = left / o.seconds;
+          live.progressShown = true;
+        } else {
+          live.progressText = `${Math.round(d * 0.5)} m`;
+          live.progressFrac = 0;
+        }
+        break;
+      }
+      case 'assault': {
+        const left = this.host.hostiles() + Math.max(0, run.toSpawn);
+        live.progressText = run.gapT > 0 ? `Next wave in ${Math.ceil(run.gapT)}` : `Wave ${Math.min(run.wave + 1, o.waves.length)} / ${o.waves.length} · ${left} left`;
+        live.progressFrac = run.wave / o.waves.length;
+        live.progressShown = true;
+        break;
+      }
+      case 'hold':
+      case 'interact':
+      case 'survive': {
+        const total = o.seconds;
+        live.progressFrac = Math.min(1, run.progress / total);
+        live.progressText = o.kind === 'interact'
+          ? `${Math.round(live.progressFrac * 100)}%`
+          : `${Math.max(0, Math.ceil(total - run.progress))}s`;
+        live.progressShown = true;
+        break;
+      }
+      case 'hijack':
+      case 'hack': {
+        const got = Math.min(o.count, run.progress);
+        live.progressText = `${got} / ${o.count}`;
+        live.progressFrac = got / o.count;
+        live.progressShown = true;
+        break;
+      }
+      case 'collect': {
+        const got = run.taken.filter(Boolean).length;
+        live.progressText = `${got} / ${run.items.length}`;
+        live.progressFrac = got / run.items.length;
+        live.progressShown = true;
+        break;
+      }
+      case 'boss': {
+        const alive = run.bosses.filter((b) => !b.dead && b.health > 0).length;
+        live.progressText = run.bosses.length > 1 ? `${run.bosses.length - alive} / ${run.bosses.length}` : '';
+        live.progressFrac = 0;
+        break;
+      }
+    }
+    // Waypoint: the objective point, or the nearest untaken item.
+    let wp: Pt | null = null;
+    let label = '';
+    if (o.kind === 'collect') {
+      let best = Infinity;
+      for (let k = 0; k < run.items.length; k++) {
+        if (run.taken[k]) continue;
+        const it = run.items[k];
+        const d = Math.hypot(this.host.player.x - it.x, this.host.player.z - it.z);
+        if (d < best) { best = d; wp = it; }
+      }
+      label = o.item;
+    } else if (o.kind === 'boss') {
+      const b = run.bosses.find((e) => !e.dead);
+      if (b) { wp = { x: b.mesh.position.x, z: b.mesh.position.z }; label = this.say(o.boss.name); }
+    } else if (o.kind === 'drive' && !this.host.inJeep()) {
+      const j = this.host.jeep();
+      if (j) { wp = { x: j.x, z: j.z }; label = 'The Mule'; }
+    } else if (p && o.kind !== 'assault' && o.kind !== 'survive') {
+      wp = p;
+      label = o.kind === 'interact' ? 'Interact' : o.kind === 'hold' ? 'Hold' : '';
+    }
+    if (wp) {
+      const y = this.host.groundY(wp.x, wp.z) + 6;
+      if (!live.waypoint) live.waypoint = { x: wp.x, y, z: wp.z, label };
+      else { live.waypoint.x = wp.x; live.waypoint.y = y; live.waypoint.z = wp.z; live.waypoint.label = label; }
+    } else {
+      live.waypoint = null;
+    }
+  }
+
+  private completeObjective(): void {
+    const run = this.obj;
+    if (!run) return;
+    this.host.ui.toast('Objective complete', this.say(run.obj.label), OBJECTIVE_ACCENT);
+    this.host.sound('story_complete', 0.7);
+    this.clearObjective();
+    this.nextBeat();
+  }
+
+  private clearObjective(): void {
+    this.obj = null;
+    this.trickle = null;
+    this.live.waypoint = null;
+    this.live.progressShown = false;
+    this.live.hint = '';
+    this.host.props.clearBeacon();
+    this.host.props.clearItems();
+    this.clearPrompt();
+    this.host.ui.objective(null);
+  }
+
+  private clearPrompt(): void {
+    if (this.promptShown !== null) { this.promptShown = null; this.host.ui.prompt(null); }
+  }
+
+  /** DEV harness: what is running right now. */
+  debugState(): { chapter: number; lead: ClassId; beat: number; type: string; objective: string | null; cut: boolean; choice: string | null; finished: boolean; flags: Flags; squad: Squad } {
+    const b = this.beats[this.i];
+    return {
+      chapter: this.chapter.number, lead: this.lead, beat: this.i, type: b?.t ?? 'none', objective: this.obj ? this.obj.obj.label : null,
+      cut: this.cut !== null, choice: this.choiceOpen ? this.choiceOpen.beat.id : null,
+      finished: this.finished, flags: { ...this.flags }, squad: { ...this.squad },
+    };
+  }
+
+  /** DEV harness: skip the cutscene, take the first option, or finish the objective. */
+  debugSkip(): void {
+    if (this.cut) { this.cut.done = true; return; }
+    if (this.choiceOpen) {
+      const open = this.choiceOpen;
+      if (open.beat.team) this.choose('team', []);
+      else if (open.options[0]) this.choose(open.options[0].id);
+      return;
+    }
+    if (this.obj) {
+      const run = this.obj;
+      if (run.obj.kind === 'collect') run.taken = run.items.map(() => true);
+      run.done = true;
+      this.completeObjective();
+    }
+  }
+
+  /** The player went down: the attempt ends (App shows the retry screen). */
+  onPlayerDown(): void {
+    this.failed = true;
+    this.trickle = null;
+    this.clearPrompt();
+  }
+
+  /** Spawn weight helper exposed for App's spawner. */
+  static pickFromMix(mix: Mix | undefined): StoryEnemy {
+    if (!mix) return 'normal';
+    let total = 0;
+    for (const v of Object.values(mix)) total += v ?? 0;
+    let r = Math.random() * total;
+    for (const [k, v] of Object.entries(mix)) {
+      r -= v ?? 0;
+      if (r <= 0) return k as StoryEnemy;
+    }
+    return 'normal';
+  }
+}
+
+const THROWABLE_NAMES: Record<ThrowableKey, string> = {
+  frag: 'Frag', sticky: 'Sticky charge', thermite: 'Thermite', knife: 'Throwing knife',
+  hijack: 'Hijack spike', emp: 'EMP', decoy: 'Decoy',
+};
+

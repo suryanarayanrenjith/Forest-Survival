@@ -3,20 +3,23 @@ import { createPortal } from 'react-dom';
 import {
   Crosshair, ChevronsUp, ChevronsRight, ChevronsDown, RotateCw, Pause, Wind,
   Shield as ShieldIcon, Flame, Heart, Infinity as InfinityIcon, Ghost, Bomb, Swords,
-  PackageSearch, ChevronDown, Lock, X, Radio, Hand, type LucideIcon,
+  PackageSearch, ChevronDown, Radio, Hand, type LucideIcon,
 } from 'lucide-react';
-import { m } from 'motion/react';
+import { AnimatePresence, m } from 'motion/react';
 import { touchControls } from '../utils/touchControls';
 import { haptic } from '../utils/haptics';
 import { WEAPONS } from '../types/game';
 import { useTouchLayout, DEFAULT_LAYOUT, type TouchControlId } from '../utils/touchLayout';
+import { measureTouchLane, clearTouchLane } from './hudLane';
 import { gameSettingsManager } from '../utils/GameSettingsManager';
 import type { AbilityHudItem } from './HUD';
 import { GRENADE_HUD } from './throwableHud';
 import { POWER_ICONS } from './powerIcons';
+import CombatWheel from './CombatWheel';
+import { GunIcon, GearIcon } from './combatIcons';
+import { combatWheelBridge, type CombatWheelState, type WheelPage } from '../utils/combatWheel';
 
 interface TouchControlsProps {
-  unlockedWeapons: string[];
   currentWeapon: string;
   /** Live ability state (dash cooldown ring + held-power indicator). */
   abilities?: AbilityHudItem[];
@@ -43,11 +46,6 @@ const dispatchMouse = (type: 'mousedown' | 'mouseup', button = 0) => {
   document.dispatchEvent(new MouseEvent(type, { button, bubbles: true, cancelable: true }));
 };
 
-const WEAPON_DIGIT: Record<string, string> = {
-  pistol: 'Digit1', rifle: 'Digit2', shotgun: 'Digit3', smg: 'Digit4',
-  sniper: 'Digit5', minigun: 'Digit6', launcher: 'Digit7', subverter: 'Digit8',
-};
-
 const JOYSTICK_RADIUS = 46; // px of thumb travel
 
 // Positions each on-screen control by its saved CENTER (viewport fraction),
@@ -64,11 +62,12 @@ const Positioned = ({
   const pos = layout.positions[id] ?? DEFAULT_LAYOUT.positions[id];
   return (
     <div
+      data-hud={`touch-${id}`}
       className="pointer-events-none absolute"
       style={{
         left: `${pos.x * 100}%`,
         top: `${pos.y * 100}%`,
-        transform: `translate(-50%, -50%) scale(${layout.scale})`,
+        transform: `translate(-50%, -50%) scale(${layout.scale * screenFit()})`,
         opacity: layout.opacity,
       }}
     >
@@ -77,10 +76,22 @@ const Positioned = ({
   );
 };
 
+/**
+ * Short / narrow phones: the default cluster is spaced in viewport fractions,
+ * so on a 360 px-tall screen 54 px buttons touch. Scale every control down to
+ * fit (never up — big tablets keep the player's chosen size).
+ */
+function screenFit(): number {
+  if (typeof window === 'undefined') return 1;
+  return Math.max(0.8, Math.min(1, window.innerHeight / 400, window.innerWidth / 860));
+}
+
 const TouchControls = ({
-  unlockedWeapons, currentWeapon, abilities = [], reloadDuration = null, canPause = true,
+  currentWeapon, abilities = [], reloadDuration = null, canPause = true,
 }: TouchControlsProps) => {
-  const [weaponOpen, setWeaponOpen] = useState(false);
+  // The combat wheel (same one as desktop): weapons page first, a tab flips
+  // to tactical gear, a tap equips through the running game (combatWheelBridge).
+  const [wheel, setWheel] = useState<CombatWheelState | null>(null);
   const layout = useTouchLayout();
 
   // If the controls unmount while a finger is still down (e.g. on game over or
@@ -140,13 +151,43 @@ const TouchControls = ({
     dispatchKey('keyup', 'Space');
   }, []);
 
-  const selectWeapon = (weapon: string) => {
-    const code = WEAPON_DIGIT[weapon];
-    if (code) tapKey(code);
-    setWeaponOpen(false);
+  const closeWheel = () => {
+    setWheel(null);
+    combatWheelBridge.get()?.setTouchOpen(false);
   };
+  const openWheel = () => {
+    const api = combatWheelBridge.get();
+    if (!api) return;
+    haptic('tap');
+    if (wheel) { closeWheel(); return; }
+    setWheel(api.snapshot('weapons'));
+    api.setTouchOpen(true);
+  };
+  const flipWheel = (page: WheelPage) => {
+    const api = combatWheelBridge.get();
+    if (api) setWheel(api.snapshot(page));
+  };
+  const pickWheel = (page: WheelPage, id: string) => {
+    const api = combatWheelBridge.get();
+    if (!api) return;
+    const ok = page === 'weapons' ? api.equipWeapon(id) : api.selectGear(id as Parameters<typeof api.selectGear>[0]);
+    if (ok) { haptic('tap'); closeWheel(); }
+  };
+  // Never leave the world slowed if the controls unmount with the wheel open.
+  useEffect(() => () => { combatWheelBridge.get()?.setTouchOpen(false); }, []);
 
-  const weaponIndex = Object.keys(WEAPONS).indexOf(currentWeapon) + 1;
+  // Fit the top-centre HUD lane between the HUD card and the top-right
+  // buttons, ending above the action cluster (components/hudLane).
+  useEffect(() => {
+    measureTouchLane();
+    const id = window.setInterval(measureTouchLane, 1000);
+    window.addEventListener('resize', measureTouchLane);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('resize', measureTouchLane);
+      clearTouchLane();
+    };
+  }, [layout]);
 
   return (
     <div className="touch-control fixed inset-0 z-[45] pointer-events-none select-none">
@@ -158,99 +199,43 @@ const TouchControls = ({
           left-handed mode so the stick lands under the dominant thumb. */}
       <Joystick mirrored={layout.mirrored} />
 
-      {/* ── Weapon switcher (draggable) ── */}
+      {/* ── Weapon button (draggable) → the combat wheel ──
+          The wheel is PORTALED to document.body at z-[70]: rendered inside
+          this z-[45] stacking context, the right-edge toggle rail (z-46) would
+          paint over it and swallow taps. While open its scrim owns the whole
+          screen, so overlap is impossible by construction. */}
       <Positioned id="weapon" layout={layout}>
         <div className="pointer-events-auto relative">
-          {/* Labelled weapon pill — shows the equipped gun + a chevron so it
-              reads clearly as "tap to switch weapons". */}
           <button
             type="button"
-            aria-label="Switch weapon"
-            onClick={() => setWeaponOpen((v) => !v)}
-            className={`flex h-12 items-center gap-2 rounded-2xl border bg-black/80 px-3 transition-all active:scale-95 ${
-              weaponOpen ? 'border-emerald-400/60 bg-emerald-500/10' : 'border-white/15'
+            aria-label="Open the weapon wheel"
+            onClick={openWheel}
+            className={`flex h-12 items-center gap-2 rounded-2xl border bg-black/80 pl-2 pr-2.5 transition-all active:scale-95 ${
+              wheel ? 'border-emerald-400/60 bg-emerald-500/10' : 'border-white/15'
             }`}
           >
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/15">
-              <Crosshair className="h-4 w-4 text-emerald-300" strokeWidth={2.25} />
-            </span>
+            <GunIcon id={currentWeapon} shadow={false} style={{ width: 60, height: 28 }} />
             <span className="flex flex-col items-start leading-none">
-              <span className="text-[8px] font-bold uppercase tracking-[0.15em] text-white/45">Weapon {weaponIndex || '-'}</span>
-              <span className="mt-0.5 max-w-[88px] truncate text-[12px] font-bold text-white">{WEAPONS[currentWeapon]?.name ?? '—'}</span>
+              <span className="text-[8px] font-bold uppercase tracking-[0.15em] text-white/45">Weapons</span>
+              <span className="mt-0.5 max-w-[80px] truncate text-[12px] font-bold text-white">{WEAPONS[currentWeapon]?.name ?? '—'}</span>
             </span>
-            <ChevronDown className={`h-4 w-4 text-white/60 transition-transform ${weaponOpen ? 'rotate-180' : ''}`} strokeWidth={2.5} />
+            <ChevronDown className={`h-4 w-4 text-white/60 transition-transform ${wheel ? 'rotate-180' : ''}`} strokeWidth={2.5} />
           </button>
-
-          {/* WEAPON SELECT SHEET — CODM/PUBGM-style full-screen armory picker.
-              The old anchored drop-down list rendered inside this z-[45]
-              stacking context, so the right-edge toggle rail (radar / MP
-              scoreboard buttons at z-46) painted ON TOP of it and swallowed
-              taps on the middle weapon rows — mobile players literally could
-              not switch guns. The sheet is PORTALED to document.body at
-              z-[70]: it owns the whole screen while open (its scrim blocks
-              every other control, so overlap is impossible by construction),
-              shows all 8 slots as big thumb-sized tiles, and one tap equips
-              and closes. Tapping the scrim or ✕ dismisses. */}
-          {weaponOpen && createPortal(
-            <div
-              className="fixed inset-0 z-[70] select-none"
-              style={{ pointerEvents: 'auto' }}
-              onPointerDown={() => setWeaponOpen(false)}
-            >
-              <div className="absolute inset-0 bg-black/70" />
-              <div
-                className="absolute left-1/2 top-1/2 w-[min(92vw,30rem)] -translate-x-1/2 -translate-y-1/2 rounded-3xl border border-white/12 bg-[#080d0b]/95 p-4 shadow-2xl"
-                onPointerDown={(e) => e.stopPropagation()}
-              >
-                <div className="mb-3 flex items-center justify-between">
-                  <span className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.2em] text-white/75">
-                    <Crosshair className="h-4 w-4 text-emerald-300" strokeWidth={2.25} />
-                    Select Weapon
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Close weapon select"
-                    onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); setWeaponOpen(false); }}
-                    className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/12 bg-white/[0.04] active:scale-90"
-                  >
-                    <X className="h-4 w-4 text-white/75" strokeWidth={2.5} />
-                  </button>
-                </div>
-                <div className="grid grid-cols-4 gap-2">
-                  {Object.keys(WEAPONS).map((key, idx) => {
-                    const unlocked = unlockedWeapons.includes(key);
-                    const current = key === currentWeapon;
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        disabled={!unlocked}
-                        onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); if (unlocked) selectWeapon(key); }}
-                        className={`relative flex min-h-[64px] flex-col items-center justify-center gap-1 rounded-2xl border px-1 py-2 transition-transform active:scale-95 ${
-                          current ? 'border-emerald-400/70 bg-emerald-500/15'
-                            : unlocked ? 'border-white/12 bg-white/[0.04]'
-                            : 'border-white/5 bg-black/40'
-                        }`}
-                      >
-                        <span className={`flex h-6 w-6 items-center justify-center rounded-lg text-[11px] font-black tabular-nums ${
-                          current ? 'bg-emerald-400/25 text-emerald-100' : unlocked ? 'bg-white/10 text-white/75' : 'bg-white/5 text-white/35'
-                        }`}>
-                          {unlocked ? idx + 1 : <Lock className="h-3 w-3" strokeWidth={2.5} />}
-                        </span>
-                        <span className={`max-w-full truncate text-[10px] font-bold ${
-                          current ? 'text-emerald-200' : unlocked ? 'text-white/85' : 'text-white/35'
-                        }`}>
-                          {WEAPONS[key].name}
-                        </span>
-                        {current && (
-                          <span className="absolute -bottom-0.5 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-emerald-400" />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>,
+          {createPortal(
+            <AnimatePresence>
+              {wheel && (
+                <CombatWheel
+                  key="touch-wheel"
+                  touch
+                  state={wheel}
+                  keyLabel=""
+                  cycleLabel=""
+                  onPick={pickWheel}
+                  onPage={flipWheel}
+                  onClose={closeWheel}
+                />
+              )}
+            </AnimatePresence>,
             document.body,
           )}
         </div>
@@ -308,9 +293,12 @@ const TouchControls = ({
           so there is no separate aim button. The badge advertises that. ── */}
       <Positioned id="fire" layout={layout}>
         <div className="pointer-events-none relative flex flex-col items-center">
-          <span className="mb-1.5 flex items-center gap-1 rounded-lg border border-emerald-400/40 bg-black/70 px-2 py-0.5 text-[8px] font-bold uppercase tracking-widest text-emerald-300">
+          <span
+            className="mb-1.5 flex items-center gap-1 px-2 py-[2px] text-[7.5px] font-bold uppercase tracking-[0.2em] text-emerald-200"
+            style={{ background: 'rgba(4,7,6,0.78)', borderRadius: '6px 2px', border: '1px solid rgba(46,232,180,0.35)' }}
+          >
             <Crosshair className="h-2.5 w-2.5" strokeWidth={2.5} />
-            Auto-Aim
+            Auto-aim
           </span>
           <button
             type="button"
@@ -319,12 +307,14 @@ const TouchControls = ({
             onPointerUp={onFireUp}
             onPointerCancel={onFireUp}
             onContextMenu={(e) => e.preventDefault()}
-            className="pointer-events-auto flex h-[78px] w-[78px] items-center justify-center rounded-full border-2 border-red-400/60 bg-red-500/30 transition-transform active:scale-90 active:bg-red-500/45"
+            className="pointer-events-auto relative flex h-[84px] w-[84px] items-center justify-center rounded-full transition-transform active:scale-90"
+            style={{
+              background: 'radial-gradient(circle at 50% 38%, rgba(255,90,95,0.32), rgba(120,16,20,0.42))',
+              border: '2px solid rgba(255,140,140,0.65)',
+              boxShadow: '0 0 22px rgba(255,90,95,0.28), inset 0 1px 0 rgba(255,255,255,0.12)',
+            }}
           >
-            <span className="flex flex-col items-center leading-none">
-              <Crosshair className="h-7 w-7 text-red-200" strokeWidth={2.25} />
-              <span className="mt-0.5 text-[9px] font-bold uppercase tracking-widest text-red-200/90">Fire</span>
-            </span>
+            <Crosshair className="h-9 w-9 text-white" strokeWidth={1.9} />
           </button>
         </div>
       </Positioned>
@@ -427,14 +417,72 @@ const Joystick = ({ mirrored }: { mirrored: boolean }) => {
   );
 };
 
-// ── Round tap button (with optional cooldown ring / busy spinner) ──────────
+// ── Round control family (CoD-Mobile style) ────────────────────────────────
+// Every action is a translucent circle with a thin rim: the icon reads at a
+// glance, a micro-label sits UNDER the circle (never crowding the glyph), a
+// cooldown sweeps around the rim instead of greying the face, and state is
+// carried by the rim's accent + a soft glow (ready / held / active / jammed).
 type Accent = 'emerald' | 'amber' | 'red' | 'slate';
-const ACCENT: Record<Accent, { border: string; bg: string; text: string }> = {
-  emerald: { border: 'border-emerald-400/50', bg: 'bg-emerald-500/15', text: 'text-emerald-200' },
-  amber: { border: 'border-amber-400/50', bg: 'bg-amber-500/15', text: 'text-amber-200' },
-  red: { border: 'border-red-400/50', bg: 'bg-red-500/15', text: 'text-red-200' },
-  slate: { border: 'border-white/15', bg: 'bg-black/50', text: 'text-white/75' },
+const ACCENT_HEX: Record<Accent, string> = {
+  emerald: '#2ee8b4', amber: '#ffb265', red: '#ff5a5f', slate: 'rgba(255,255,255,0.24)',
 };
+const ROUND = 54;
+const RIM_R = 29;
+const RIM_C = 2 * Math.PI * RIM_R;
+
+const RoundShell = ({
+  label, accent, glow = false, pulse = false, cooldown = 1, arc, children, size = ROUND, dim = false,
+  onPointerDown, onPointerUp, ariaLabel,
+}: {
+  label: string; accent: string; glow?: boolean; pulse?: boolean; cooldown?: number;
+  /** Optional second arc (0..1) on the rim — the shield's absorb, etc. */
+  arc?: { value: number; color: string };
+  children: React.ReactNode; size?: number; dim?: boolean;
+  onPointerDown: (e: React.PointerEvent) => void; onPointerUp?: (e: React.PointerEvent) => void; ariaLabel?: string;
+}) => (
+  <div className="pointer-events-none flex flex-col items-center">
+    <button
+      type="button"
+      aria-label={ariaLabel ?? label}
+      onPointerDown={onPointerDown}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      onContextMenu={(e) => e.preventDefault()}
+      className={`pointer-events-auto relative flex flex-col items-center justify-center rounded-full transition-transform active:scale-90 ${pulse ? 'animate-pulse' : ''}`}
+      style={{
+        width: size, height: size,
+        background: 'radial-gradient(circle at 50% 38%, rgba(18,26,24,0.62), rgba(4,7,6,0.72))',
+        border: `1.5px solid ${accent}`,
+        boxShadow: glow ? `0 0 16px ${accent}66, inset 0 0 10px ${accent}22` : 'inset 0 1px 0 rgba(255,255,255,0.08)',
+        opacity: dim ? 0.62 : 1,
+      }}
+    >
+      {children}
+      <span
+        className="mt-[1px] max-w-[46px] truncate text-[6.5px] font-bold uppercase leading-none tracking-[0.12em] text-white/70"
+        style={{ textShadow: '0 1px 2px rgba(0,0,0,0.9)' }}
+      >
+        {label}
+      </span>
+      {(cooldown < 1 || arc) && (
+        <svg className="pointer-events-none absolute" style={{ inset: -4 }} viewBox="0 0 62 62">
+          {cooldown < 1 && (
+            <circle
+              cx="31" cy="31" r={RIM_R} fill="none" stroke="rgba(236,244,240,0.9)" strokeWidth="2.4" strokeLinecap="round"
+              strokeDasharray={`${Math.max(0, Math.min(1, cooldown)) * RIM_C} ${RIM_C}`} transform="rotate(-90 31 31)"
+            />
+          )}
+          {arc && (
+            <circle
+              cx="31" cy="31" r={RIM_R} fill="none" stroke={arc.color} strokeWidth="2.4" strokeLinecap="round"
+              strokeDasharray={`${Math.max(0, Math.min(1, arc.value)) * RIM_C} ${RIM_C}`} transform="rotate(-90 31 31)"
+            />
+          )}
+        </svg>
+      )}
+    </button>
+  </div>
+);
 
 const ActionButton = ({
   label, icon: Icon, onTap, ready = true, cooldown = 1, busy = false, accent = 'slate',
@@ -442,77 +490,64 @@ const ActionButton = ({
   label: string; icon: LucideIcon; onTap: () => void;
   ready?: boolean; cooldown?: number; busy?: boolean; accent?: Accent;
 }) => {
-  const a = ACCENT[ready ? accent : 'slate'];
-  const deg = Math.min(360, Math.max(0, cooldown * 360));
+  const hex = ACCENT_HEX[ready ? accent : 'slate'];
   return (
-    <button
-      type="button"
-      aria-label={label}
+    <RoundShell
+      label={label}
+      accent={busy ? ACCENT_HEX.amber : hex}
+      glow={ready && accent !== 'slate' && cooldown >= 1}
+      pulse={busy}
+      cooldown={cooldown}
       onPointerDown={(e) => { e.preventDefault(); onTap(); }}
-      className={`pointer-events-auto relative flex h-[52px] w-[52px] flex-col items-center justify-center rounded-2xl border ${a.border} ${a.bg} transition-transform active:scale-90`}
     >
-      <Icon className={`h-5 w-5 ${a.text}`} strokeWidth={2.25} />
-      <span className="mt-0.5 text-[8px] font-bold uppercase tracking-wide text-white/75">{label}</span>
-      {cooldown < 1 && (
-        <div
-          className="absolute inset-0 rounded-2xl"
-          style={{ background: `conic-gradient(rgba(0,0,0,0) ${deg}deg, rgba(3,6,10,0.78) ${deg}deg)` }}
-        />
-      )}
-      {busy && <div className="absolute inset-0 rounded-2xl border-2 border-amber-300/60 animate-pulse" />}
-    </button>
+      <Icon className="h-[19px] w-[19px]" style={{ color: ready ? '#eef5f1' : 'rgba(238,245,241,0.45)' }} strokeWidth={2.1} />
+    </RoundShell>
   );
 };
 
 // ── Power / pickup slot button ─────────────────────────────────────────────
 // Shows the CURRENTLY held (or running) looted power so mobile players can see
-// what they have — empty = dashed "Power" prompt, held = amber + name, active =
-// emerald + name (with the shield's absorb sliver when applicable).
+// what they have — empty = a quiet rim, held = amber + pulse, active = emerald
+// glow (with the shield's absorb arc on the rim), jammed = red, dimmed.
 const PowerButton = ({
   label, icon: Icon, onTap, held, active, ratio, jammed = false,
 }: {
   label: string; icon: LucideIcon; onTap: () => void;
   held: boolean; active: boolean; ratio?: number; jammed?: boolean;
 }) => {
-  const accent = jammed ? ACCENT.red : held ? ACCENT.amber : active ? ACCENT.emerald : ACCENT.slate;
+  const accent = jammed ? ACCENT_HEX.red : held ? ACCENT_HEX.amber : active ? ACCENT_HEX.emerald : ACCENT_HEX.slate;
   return (
-    <button
-      type="button"
-      aria-label={label}
+    <RoundShell
+      label={label}
+      accent={accent}
+      glow={held || active}
+      pulse={held && !jammed}
+      dim={jammed}
+      arc={active && ratio !== undefined ? { value: ratio, color: ACCENT_HEX.emerald } : undefined}
       onPointerDown={(e) => { e.preventDefault(); onTap(); }}
-      className={`pointer-events-auto relative flex h-[52px] w-[52px] flex-col items-center justify-center rounded-2xl border ${accent.border} ${accent.bg} transition-transform active:scale-90 ${
-        jammed ? 'opacity-70' : held ? 'animate-pulse' : ''
-      }`}
     >
-      <Icon className={`h-5 w-5 ${accent.text}`} strokeWidth={2.25} />
-      <span className="mt-0.5 max-w-full truncate px-0.5 text-[8px] font-bold uppercase tracking-wide text-white/75">{label}</span>
-      {active && ratio !== undefined && (
-        <div className="absolute -bottom-0.5 left-1 right-1 h-1 overflow-hidden rounded-full bg-black/55">
-          <div className="h-full rounded-full bg-emerald-300" style={{ width: `${Math.max(0, Math.min(1, ratio)) * 100}%` }} />
-        </div>
-      )}
-    </button>
+      <Icon className="h-[19px] w-[19px]" style={{ color: held || active ? accent : 'rgba(238,245,241,0.7)' }} strokeWidth={2.1} />
+    </RoundShell>
   );
 };
 
 // ── Grenade button ───────────────────────────────────────────────────────────
 // Press-and-HOLD aims (the arm parks cocked and the arc shows, exactly like
-// holding the key on desktop); lifting the thumb throws. The corner chip
-// cycles the grenade kind. Dispatches the player's bound keys.
+// holding the key on desktop); lifting the thumb throws. The small circle on
+// its shoulder cycles the throwable. Dispatches the player's bound keys.
 const GrenadeButton = ({ grenade }: { grenade?: AbilityHudItem }) => {
   const kind = grenade?.grenadeKind ?? 'frag';
   const meta = GRENADE_HUD[kind];
   const unlimited = !!grenade?.unlimited;
   const count = unlimited ? Math.max(1, grenade?.count ?? 0) : grenade?.count ?? 0;
-  const Icon = meta.icon;
-  // Left hand busy with persistent gear (shield / detonator): the button greys
-  // out with the gear's badge, and a refused press shakes it — same rule and
+  // Left hand busy with persistent gear (shield / detonator): the button dims
+  // under the gear's badge, and a refused press shakes it — same rule and
   // same feedback as the desktop slot. Pressing still goes through App, which
   // remembers a held thumb and throws the moment the hand frees.
   const lock = grenade?.handLock ?? null;
   const LockIcon = lock === 'detonator' ? Radio : lock === 'shield' ? ShieldIcon : Hand;
   const nonce = grenade?.denyNonce ?? 0;
-  const keyOf = (a: 'grenade' | 'cycleGrenade') => gameSettingsManager.getSetting('keyBindings')[a];
+  const keyOf = (a: 'grenade' | 'cycleThrowable') => gameSettingsManager.getSetting('keyBindings')[a];
   const down = (e: React.PointerEvent) => {
     e.preventDefault();
     (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
@@ -523,6 +558,7 @@ const GrenadeButton = ({ grenade }: { grenade?: AbilityHudItem }) => {
     e.preventDefault();
     dispatchKey('keyup', keyOf('grenade'));
   };
+  const empty = count <= 0;
   return (
     <m.div
       key={`deny-${nonce}`}
@@ -530,33 +566,41 @@ const GrenadeButton = ({ grenade }: { grenade?: AbilityHudItem }) => {
       animate={{ x: nonce ? [0, -7, 7, -5, 5, -2, 0] : 0 }}
       transition={{ duration: 0.42, ease: 'easeOut' }}
     >
-      <button
-        type="button"
-        aria-label={lock ? `Throw ${meta.label} — left hand busy` : `Throw ${meta.label} grenade (hold to aim)`}
+      <RoundShell
+        label={lock ? 'Hand busy' : meta.label}
+        ariaLabel={lock ? `Throw ${meta.label} — left hand busy` : `Throw ${meta.label} (hold to aim)`}
+        accent={lock ? ACCENT_HEX.amber : empty ? ACCENT_HEX.slate : `${meta.color}cc`}
+        glow={!lock && !empty}
+        dim={empty && !lock}
         onPointerDown={down}
         onPointerUp={up}
-        onPointerCancel={up}
-        onContextMenu={(e) => e.preventDefault()}
-        className={`pointer-events-auto relative flex h-[52px] w-[52px] flex-col items-center justify-center rounded-2xl border transition-transform active:scale-90 ${
-          lock ? 'border-amber-300/70 bg-black/75' : count > 0 ? 'border-amber-300/50 bg-black/70' : 'border-white/15 bg-black/50 opacity-70'
-        }`}
       >
-        <Icon className="h-5 w-5" style={{ color: count > 0 && !lock ? meta.color : '#6b7672', opacity: lock ? 0.5 : 1 }} strokeWidth={2.25} />
-        <span className="mt-0.5 text-[8px] font-bold uppercase tracking-wide text-white/75">{lock ? 'Hand busy' : meta.label}</span>
-        <span className="absolute bottom-0.5 right-1 text-[10px] font-bold tabular-nums text-white">{unlimited ? '∞' : count}</span>
+        <GearIcon kind={kind} tone={empty ? 'dim' : 'light'} shadow={false} style={{ width: 27, height: 27, opacity: lock ? 0.45 : 1 }} />
+        <span
+          className="absolute -bottom-1 -right-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-[10px] font-bold tabular-nums"
+          style={{ background: 'rgba(4,7,6,0.92)', border: `1px solid ${empty ? 'rgba(255,90,95,0.7)' : 'rgba(255,255,255,0.3)'}`, color: empty ? '#ff8a8e' : '#fff' }}
+        >
+          {unlimited ? '∞' : count}
+        </span>
         {lock && (
-          <span className="absolute left-1 top-1 flex h-4 w-4 items-center justify-center rounded-md border border-amber-300/70 bg-black/85">
+          <span className="absolute -left-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full border border-amber-300/70 bg-black/85">
             <LockIcon className="h-2.5 w-2.5 text-amber-300" strokeWidth={2.5} />
           </span>
         )}
-      </button>
+      </RoundShell>
       <button
         type="button"
-        aria-label="Switch grenade"
-        onPointerDown={(e) => { e.preventDefault(); tapKey(keyOf('cycleGrenade')); }}
-        className="pointer-events-auto absolute -left-2 -top-2 flex h-5 w-5 items-center justify-center rounded-md border border-white/20 bg-black/80 text-[9px] font-bold text-white/85 active:scale-90"
+        aria-label="Switch throwable"
+        onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); tapKey(keyOf('cycleThrowable')); }}
+        className="m-tap pointer-events-auto absolute -left-4 -top-3 flex items-center justify-center rounded-full active:scale-90"
+        style={{ width: 32, height: 32, background: 'transparent' }}
       >
-        ⇄
+        <span
+          className="flex h-[22px] w-[22px] items-center justify-center rounded-full text-[10px] font-bold text-white/90"
+          style={{ background: 'rgba(4,7,6,0.88)', border: '1px solid rgba(255,255,255,0.3)' }}
+        >
+          ⇄
+        </span>
       </button>
     </m.div>
   );
@@ -569,17 +613,9 @@ const HoldButton = ({
   label: string; icon: LucideIcon;
   onDown: (e: React.PointerEvent) => void; onUp: (e: React.PointerEvent) => void;
 }) => (
-  <button
-    type="button"
-    aria-label={label}
-    onPointerDown={onDown}
-    onPointerUp={onUp}
-    onPointerCancel={onUp}
-    className="pointer-events-auto relative flex h-[52px] w-[52px] flex-col items-center justify-center rounded-2xl border border-white/15 bg-black/70 transition-transform active:scale-90 active:bg-white/10"
-  >
-    <Icon className="h-5 w-5 text-white/85" strokeWidth={2.25} />
-    <span className="mt-0.5 text-[8px] font-bold uppercase tracking-wide text-white/75">{label}</span>
-  </button>
+  <RoundShell label={label} accent={ACCENT_HEX.slate} onPointerDown={onDown} onPointerUp={onUp}>
+    <Icon className="h-[19px] w-[19px] text-white/90" strokeWidth={2.1} />
+  </RoundShell>
 );
 
 export default TouchControls;

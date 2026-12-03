@@ -19,6 +19,20 @@ import { PlayerDataProvider } from './hooks/usePlayerData'
 // module, fetched one tick later.
 const App = lazy(() => import('./App.tsx'))
 
+// ── FIRST-RUN GRAPHICS PROBE ───────────────────────────────────────────────
+// A fresh install picks its preset from a short GPU benchmark
+// (utils/hardwareDetect). Run it NOW, while the boot hero is up and the engine
+// chunk is still downloading: the main thread is idle and no 3D scene is
+// competing for the GPU yet, so the measurement is clean and the ~1 s it costs
+// hides inside the load. App's first-run effect then just reads the result.
+try {
+  if (!localStorage.getItem('gameSettings')) {
+    void import('./utils/hardwareDetect').then(({ detectHardwareTier }) => {
+      try { detectHardwareTier() } catch { /* App falls back to its own probe */ }
+    })
+  }
+} catch { /* storage blocked — App's effect handles it */ }
+
 const convex = new ConvexReactClient(import.meta.env.VITE_CONVEX_URL as string)
 
 // ── STALE-CHUNK GUARD ──────────────────────────────────────────────────────

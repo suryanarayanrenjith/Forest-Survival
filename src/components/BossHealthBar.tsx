@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useLaneSlot, LANE_TRANSITION } from './hudLane';
 import { Crown, Flame } from 'lucide-react';
 
 /**
@@ -35,22 +36,6 @@ let pushState: ((s: BossState | null) => void) | null = null;
 let lastPhase = 0;
 let phaseToken = 0;
 
-// ── Published layout (external store for the top-centre lane) ──────────────
-let barBottom = 0;
-const barListeners = new Set<() => void>();
-const publishBarBottom = (px: number) => {
-  if (px === barBottom) return;
-  barBottom = px;
-  barListeners.forEach((l) => l());
-};
-/** useSyncExternalStore subscribe: fires only when the bar appears/moves/hides. */
-export const subscribeBossBar = (listener: () => void) => {
-  barListeners.add(listener);
-  return () => { barListeners.delete(listener); };
-};
-/** Bottom edge of the boss bar in px from the viewport top (0 = not shown). */
-export const getBossBarBottom = () => barBottom;
-
 /**
  * Report the currently-tracked boss, or `null` when none is alive.
  * Safe to call every frame; the component throttles.
@@ -71,8 +56,6 @@ export const setBossHealth = (
   pushState({ name, health, maxHealth, phase, phaseToken });
 };
 
-// Label row + bar + breathing room; what the combo stack clears.
-const BLOCK_H = 40;
 const BAR_SHAPE = '7px 2px';
 const BAR_SHAPE_INNER = '6px 1.5px';
 
@@ -102,16 +85,14 @@ const BossHealthBar = ({ isTouch = false, fpsVisible = false }: { isTouch?: bool
         setState(s);
       }
     };
-    return () => { pushState = null; publishBarBottom(0); };
+    return () => { pushState = null; };
   }, []);
 
-  // Touch keeps its original slot (the top-centre is its only safe lane);
-  // desktop sits right under the FPS pill when that is on.
-  const top = isTouch ? 56 : fpsVisible ? 40 : 12;
+  // First slot of the top-centre lane (hudLane): everything else stacks under it.
+  const rootRef = useRef<HTMLDivElement>(null);
   const shown = state !== null;
-  useEffect(() => {
-    publishBarBottom(shown ? top + BLOCK_H : 0);
-  }, [shown, top]);
+  const top = useLaneSlot('top', 'boss', rootRef, shown);
+  void fpsVisible; // the lane's base already clears the FPS pill
 
   if (!state) return null;
 
@@ -125,8 +106,10 @@ const BossHealthBar = ({ isTouch = false, fpsVisible = false }: { isTouch?: bool
 
   return (
     <div
-      className="pointer-events-none fixed left-1/2 z-[46] -translate-x-1/2 select-none hud-ink"
-      style={{ top, width: isTouch ? 'min(78vw, 380px)' : 'min(46vw, 560px)' }}
+      ref={rootRef}
+      data-hud="lane-boss"
+      className="pointer-events-none fixed z-[46] -translate-x-1/2 select-none hud-ink"
+      style={{ top, left: 'var(--lane-cx, 50%)', width: isTouch ? 'min(var(--lane-max-w, 78vw), 380px)' : 'min(var(--lane-max-w, 46vw), 46vw, 560px)', transition: LANE_TRANSITION }}
     >
       {/* Name + phase */}
       <div className="flex items-end justify-between px-0.5 pb-1.5">

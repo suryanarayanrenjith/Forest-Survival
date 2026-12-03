@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { type GraphicsPreset } from './GameSettingsManager';
 import { applyRobotSurface } from './RobotSurface';
+import { taperGeometry, smooth01 as sm } from './ModelShaping';
 
 // ⚠ ADDING A TYPE HERE IS A RIPPLE. The compiler catches most of it (every
 // Record<EnemyType, …> below, plus ENEMY_SCALE / ENEMY_SPAWN_CLEARANCE), but
@@ -569,12 +570,19 @@ class SmartEnemyManager {
     // plates get two bevel segments, the small ones one. Same UV layout as a
     // box, so the RobotSurface panel maps land exactly as before.
     const rb = (w: number, h: number, d: number, r: number, seg = 1) => new RoundedBoxGeometry(w, h, d, seg, r);
+    // ANATOMY (ModelShaping): the chassis tapers like a body instead of
+    // stacking boxes — a V from a broad chest to a narrow waist, limbs that
+    // thin toward wrist and knee with a calf on the shin, and a helmet-round
+    // head narrowing to the jaw. Same heights, joints and UVs (panel maps land
+    // exactly as before); only the XZ silhouette changes.
+    const torsoProf = (t: number): [number, number] => [0.86 + 0.16 * sm(0.1, 0.8, t), 0.92 + 0.12 * sm(0.15, 0.7, t)];
     this.sharedGeometries = {
-      bodyHigh: rb(1, 1.5, 0.6, 0.09, 2),
-      armHigh: rb(0.3, 1.2, 0.3, 0.06),
-      thighHigh: rb(0.35, 0.52, 0.35, 0.06),
-      shinHigh: rb(0.31, 0.5, 0.31, 0.055),
-      headHigh: rb(0.8, 0.8, 0.8, 0.1, 2),
+      bodyHigh: taperGeometry(rb(1, 1.5, 0.6, 0.09, 2), torsoProf),
+      armHigh: taperGeometry(rb(0.3, 1.2, 0.3, 0.06), (t) => { const s = 0.8 + 0.2 * sm(0, 0.9, t); return [s, s]; }),
+      thighHigh: taperGeometry(rb(0.35, 0.52, 0.35, 0.06), (t) => { const s = 0.86 + 0.14 * sm(0, 1, t); return [s, s]; }),
+      shinHigh: taperGeometry(rb(0.31, 0.5, 0.31, 0.055), (t) => { const s = 0.82 + 0.18 * sm(0, 0.65, t) - 0.05 * sm(0.75, 1, t); return [s, s]; }),
+      headHigh: taperGeometry(rb(0.8, 0.8, 0.8, 0.16, 3),
+        (t) => [0.88 + 0.12 * sm(0.08, 0.55, t) - 0.03 * sm(0.85, 1, t), 0.9 + 0.1 * sm(0.08, 0.55, t)]),
       eyeHigh: new THREE.BoxGeometry(0.52, 0.1, 0.06),
       chestHigh: rb(0.74, 0.78, 0.16, 0.05),
       coreHigh: new THREE.OctahedronGeometry(0.16, 0),
@@ -595,7 +603,7 @@ class SmartEnemyManager {
       crestTipHigh:   new THREE.BoxGeometry(0.085, 0.24, 0.24),
       hornHigh:       new THREE.BoxGeometry(0.075, 0.30, 0.13),
       hipHigh: rb(0.92, 0.4, 0.56, 0.07),
-      beltHigh:      new THREE.BoxGeometry(1.06, 0.12, 0.62),
+      beltHigh:      new THREE.BoxGeometry(1.06, 0.12, 0.62).scale(0.87, 1, 0.93),
       kneePadHigh:   rb(0.42, 0.18, 0.42, 0.05),
       elbowPadHigh:  rb(0.36, 0.16, 0.36, 0.05),
       antennaHigh:   new THREE.BoxGeometry(0.045, 0.46, 0.045),
@@ -625,8 +633,8 @@ class SmartEnemyManager {
       wpnEmitter:    new THREE.SphereGeometry(0.055, 10, 8),
       jetGlowHigh:   new THREE.BoxGeometry(0.46, 0.08, 0.04),
 
-      bodyMedium: new THREE.BoxGeometry(1, 1.5, 0.6, 1, 1, 1),
-      limbMedium: new THREE.BoxGeometry(0.4, 1.5, 0.4, 1, 1, 1),
+      bodyMedium: taperGeometry(new THREE.BoxGeometry(1, 1.5, 0.6, 1, 4, 1), torsoProf),
+      limbMedium: taperGeometry(new THREE.BoxGeometry(0.4, 1.5, 0.4, 1, 2, 1), (t) => { const s = 0.82 + 0.18 * sm(0, 1, t); return [s, s]; }),
       headMedium: new THREE.BoxGeometry(0.8, 0.8, 0.8, 1, 1, 1),
 
       bodyLow: new THREE.BoxGeometry(1.2, 2.5, 0.8, 1, 1, 1),
@@ -1645,6 +1653,10 @@ class SmartEnemyManager {
     pooledEnemy.type = type;
     pooledEnemy.lastActivationTime = performance.now();
     pooledEnemy.group.position.copy(position);
+    // Yaw-first Euler: the chassis' pitch / roll (momentum lean, hit flinch,
+    // collapse) then act in the robot's OWN frame — with the default XYZ order
+    // a robot facing ±X "pitched" sideways.
+    pooledEnemy.group.rotation.order = 'YXZ';
     pooledEnemy.group.rotation.set(0, 0, 0);
 
     // CRITICAL: Apply LOD to set correct visibility for LOD groups

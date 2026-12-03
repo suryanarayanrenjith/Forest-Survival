@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Dices, Sparkles, Play, Cpu, Shield, Crosshair, Skull, type LucideIcon } from 'lucide-react';
+import { Dices, Sparkles, Play, Cpu, Shield, Crosshair, Skull, BookOpen, ChevronRight, type LucideIcon } from 'lucide-react';
 import CharacterSelect from './CharacterSelect';
 import { getRandomMap, type MapType } from '../utils/MapSystem';
 import type { ClassId } from '../utils/CharacterModels';
@@ -15,6 +15,8 @@ const IS_TOUCH = detectIsTouch();
 interface ClassicMenuProps {
   onStartGame: (difficulty: 'easy' | 'medium' | 'hard' | 'adaptive', timeOfDay: TimeOfDay, map: MapType, isRandom: boolean) => void;
   onBack: () => void;
+  /** Campaign finished: a way back into the story (replays, a new story). */
+  onStory?: () => void;
   selectedCharacter: ClassId;
   onSelectCharacter: (id: ClassId) => void;
   t: (key: string) => string;
@@ -28,7 +30,7 @@ const DIFFICULTIES: { key: 'easy' | 'medium' | 'hard' | 'adaptive'; icon: Lucide
 ];
 
 /** Solo setup — built from the shared MenuKit (same layout as Tutorial). */
-const ClassicMenu = ({ onStartGame, onBack, selectedCharacter, onSelectCharacter }: ClassicMenuProps) => {
+const ClassicMenu = ({ onStartGame, onBack, onStory, selectedCharacter, onSelectCharacter }: ClassicMenuProps) => {
   const [selectedDifficulty, setSelectedDifficulty] = useState<'easy' | 'medium' | 'hard' | 'adaptive'>('medium');
   const [selectedTimeOfDay, setSelectedTimeOfDay] = useState<TimeOfDay>('auto');
   const [selectedMap, setSelectedMap] = useState<MapType>('deep_forest');
@@ -57,6 +59,21 @@ const ClassicMenu = ({ onStartGame, onBack, selectedCharacter, onSelectCharacter
           />
 
           <div className="w-full space-y-4 menu-stagger">
+            {onStory && (
+              <button
+                type="button"
+                onClick={onStory}
+                className="group w-full flex items-center gap-3.5 px-4 py-3 border text-left transition-all duration-200 hover:-translate-y-0.5"
+                style={{ borderColor: 'rgba(52,211,153,0.35)', background: 'linear-gradient(90deg, rgba(6,40,30,0.9), rgba(6,11,9,0.88))', borderRadius: MENU_RADIUS }}
+              >
+                <BookOpen className="h-5 w-5 flex-shrink-0 text-emerald-300" strokeWidth={2} />
+                <span className="min-w-0 flex-1">
+                  <span className="font-display block text-[15px] font-semibold uppercase tracking-wide text-white">Story campaign · The Long Signal</span>
+                  <span className="font-hud block text-[11px] text-white/55">Campaign complete — replay any chapter or begin a new story with another Warden.</span>
+                </span>
+                <ChevronRight className="h-4 w-4 flex-shrink-0 text-white/35 transition-transform group-hover:translate-x-0.5" strokeWidth={2} />
+              </button>
+            )}
             <button
               onClick={() => {
                 const next = !isRandomMode;

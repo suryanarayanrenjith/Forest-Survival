@@ -8,6 +8,7 @@ import * as THREE from 'three';
 // the baked weapon finishes.
 import { bakeCanvas, bakeTex, heightToNormal, surfaceSupersample } from './ProceduralSurface';
 import { injectWeatherCoat, coatKey } from './WeatherCoat';
+import { injectSurfaceWear } from './SurfaceWear';
 
 export type WeaponType = 'pistol' | 'rifle' | 'shotgun' | 'smg' | 'sniper' | 'minigun' | 'launcher' | 'subverter';
 
@@ -1002,11 +1003,14 @@ export class GunModel {
     // The weather coat in VIEW space: rain beads, dust, snow, ash or spores
     // stay put on the gun as you turn, while gravity and wind stay world-true
     // (same program; Medium+).
+    // Handling wear (SurfaceWear.ts): steel edges polish brighter, polymer
+    // and wood furniture scuff lighter, grime packs the crevices.
     fresh.onBeforeCompile = (shader) => {
       _GUN_CAVITY_OBC(shader);
       injectWeatherCoat(shader, { space: 'view' });
+      injectSurfaceWear(shader, { space: 'view', edge: 0.65, grime: 0.55, dielectric: 'scuff' });
     };
-    fresh.customProgramCacheKey = () => 'gunCavity' + coatKey();
+    fresh.customProgramCacheKey = () => 'gunCavity2' + coatKey();
     fresh.userData.cached = true; // dispose loop will skip this
     _gunMaterialCache.set(key, fresh);
     return fresh;

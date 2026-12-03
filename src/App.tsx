@@ -8,7 +8,7 @@ import './utils/textureDefaults';
 // cascaded sun shadows, height + sun-scatter fog, point-light early-out) before
 // any material can compile. See utils/AdvancedLighting.ts.
 import { configureSunShadows, setAtmosphericFog, resetAtmosphericFog, sunShadowUniforms } from './utils/AdvancedLighting';
-import { useRef, useEffect, useState, useCallback, type CSSProperties } from 'react';
+import { useRef, useEffect, useState, useCallback, lazy, Suspense, type CSSProperties } from 'react';
 import * as THREE from 'three';
 import { GraduationCap, Play, Home, MousePointerClick, ShieldAlert } from 'lucide-react';
 import { Analytics } from '@vercel/analytics/react';
@@ -20,7 +20,7 @@ import { HackBeam, buildHackVisuals, updateHackVisuals, disposeHackVisuals, flas
 import { soundManager } from './utils/SoundManager';
 import { ambientMusic } from './utils/AmbientMusicSystem';
 import { gameSettingsManager, defaultUserSettings, defaultKeyBindings, type UserSettings, type KeyBindings } from './utils/GameSettingsManager';
-import { detectHardwareTier } from './utils/hardwareDetect';
+import { detectHardwareTier, lastHardwareReport } from './utils/hardwareDetect';
 import { PostProcessingPipeline } from './utils/PostProcessing';
 import { getAtmosphereProfile } from './utils/AtmosphereProfiles';
 import { SpatialGrid } from './utils/SpatialGrid';
@@ -46,7 +46,7 @@ import { setWeatherCoat, setWeatherCoatKind } from './utils/WeatherCoat';
 import { loadBakery } from './wasm/bakery';
 import { TerrainInstancer } from './utils/TerrainInstancer';
 import { getHDRIEnvironmentIntensity, getHDRIEnvironmentProfile, loadHDRIEnvironment, type HDRIEnvironmentProfile } from './utils/HDRIEnvironment';
-import { MultiplayerManager, type PlayerData as MpPlayerData, type NetworkMessage, type EnemyWire } from './utils/MultiplayerManager';
+import { MultiplayerManager, type PlayerData as MpPlayerData, type NetworkMessage, type EnemyWire, type MatchMode } from './utils/MultiplayerManager';
 import { RemotePlayerManager } from './utils/RemotePlayerManager';
 import { prewarmPlayerWounds, disposePlayerWoundAssets } from './utils/PlayerWounds';
 import { SnapshotInterpolator, type TransformSample } from './utils/SnapshotInterpolator';
@@ -64,7 +64,16 @@ import MainMenu from './components/MainMenu';
 import ClassicMenu from './components/ClassicMenu';
 import TutorialMenu from './components/TutorialMenu';
 import GameOver from './components/GameOver';
-import PauseMenu from './components/PauseMenu';
+import { emptyStoryHud, type StoryHudEls } from './components/story/storyHud';
+import type { ChapterEndInfo } from './components/story/StoryChapterEnd';
+import type {
+  StoryDirector, StoryLaunch, StoryHost, LineView, ObjectiveView, TitleView, ChoiceView,
+} from './story/StoryDirector';
+import { addVoice, storyStore, type Commendation } from './story/storySave';
+import type { Flags, Squad } from './story/storyLogic';
+import type { SquadState, StoryEnemy, WeaponKey, ThrowableKey, Mix, BossSpec } from './story/storyTypes';
+import type { LoopVoice } from './utils/SoundManager';
+import PauseMenu, { type StoryPauseInfo } from './components/PauseMenu';
 import PhotoMode from './components/PhotoMode';
 import Notifications from './components/Notifications';
 import MultiplayerLobby from './components/MultiplayerLobby';
@@ -105,8 +114,7 @@ import { TutorialOverlay } from './components/TutorialOverlay';
 import EnemyIntroBanner from './components/EnemyIntroBanner';
 import BossHealthBar, { setBossHealth } from './components/BossHealthBar';
 import WavePerkPicker from './components/WavePerkPicker';
-import { PERK_ICON, PERK_RARITY } from './components/perkVisuals';
-import { aggregatePerkBonuses, NEUTRAL_PERK_BONUSES, rollMysteryBox, isPerkPoolExhausted, WAVE_PERKS, type WavePerkId, type PerkBonuses } from './utils/WavePerkRegistry';
+import { aggregatePerkBonuses, NEUTRAL_PERK_BONUSES, rollMysteryBox, isPerkPoolExhausted, type WavePerkId, type PerkBonuses } from './utils/WavePerkRegistry';
 import RunModifierPicker from './components/RunModifierPicker';
 import { generateStakeOptions, type RunModifier } from './utils/RunModifierSystem';
 import { spawnBarrels, makeBarrelIrradiated, pulseIrradiatedBarrels, irradiatedCoreMaterials, disposeHazardAssets, buildBarrelDebris, type ExplosiveBarrel } from './utils/HazardSystem';
@@ -116,11 +124,19 @@ import { CHARACTER_PASSIVES } from './utils/CharacterPassiveRegistry';
 import { getCharacterAbility } from './utils/CharacterAbilityRegistry';
 import { AbilityViewmodel, abilityPropKind, ABILITY_PAYLOAD_DELAY, type AbilityBeat } from './utils/AbilityViewmodels';
 import { driveRobotGait, driveRobotIdle, braceKnees } from './utils/RobotGait';
+import { newBodyDyn, resetBodyDyn, updateBodyDyn, leanPitch, leanRoll, driveGaitSway, ROBOT_DYN, CAMERA_DYN } from './utils/MotionDynamics';
 import { GrenadeSystem, GRENADE_KINDS, type LiveGrenade, type SolidHit } from './utils/GrenadeSystem';
 import { THROWABLES, THROWABLE_KINDS, startingThrowables, rollThrowableDrop, throwableDropRules, type ThrowableKind } from './utils/Throwables';
 import { pickupColor, pickupCss, AIRDROP_LABEL, AIRDROP_COLOR, airdropCss } from './utils/pickupPalette';
 import { AMMO, ammoDropRules, rollAmmoDrop, startingReserve, isGunKey, type GunKey } from './utils/AmmoSystem';
-import ThrowableWheel from './components/ThrowableWheel';
+import CombatWheel from './components/CombatWheel';
+import { WorldGen, hashString, withSeededRandom, type Poi } from './utils/WorldGen';
+import TopBanner, { type TopBannerItem } from './components/TopBanner';
+import { RunModifierChip, RunPerksList } from './components/RunHudChips';
+import { setLaneBase, measureDesktopLane } from './components/hudLane';
+import { GunIcon } from './components/combatIcons';
+import { POWER_ICONS } from './components/powerIcons';
+import { combatWheelBridge, wheelSegment, WHEEL_HOLD_MS, WHEEL_STEER_CLAMP, type CombatWheelState, type WheelPage } from './utils/combatWheel';
 import MotionRoot from './components/MotionRoot';
 import { AnimatePresence, m } from 'motion/react';
 import { FireSystem } from './utils/FireSystem';
@@ -289,6 +305,37 @@ function serializeSettings(s: UserSettings): string {
 }
 
 /** Short HUD label for a KeyboardEvent.code ('KeyG' → 'G', 'ShiftLeft' → 'Shift'). */
+// Story campaign: the screens and the runtime load on demand, so Free Play,
+// the Tutorial and multiplayer never download the director, the Mule, the
+// squad or the chapter script.
+const StoryMenu = lazy(() => import('./components/story/StoryMenu'));
+const StoryOverlay = lazy(() => import('./components/story/StoryOverlay'));
+const StoryChapterEnd = lazy(() => import('./components/story/StoryChapterEnd'));
+type StoryRuntime = typeof import('./story/runtime');
+let storyRuntime: StoryRuntime | null = null;
+let storyRuntimeLoading: Promise<StoryRuntime> | null = null;
+function loadStoryRuntime(): Promise<StoryRuntime> {
+  if (storyRuntime) return Promise.resolve(storyRuntime);
+  storyRuntimeLoading ??= import('./story/runtime').then((m) => { storyRuntime = m; return m; });
+  return storyRuntimeLoading;
+}
+
+/** Archetype intro cards already shown this page session (story chapters
+ *  each rebuild the scene; the "new threat" card shouldn't repeat). */
+const storySeenIntros = new Set<string>();
+
+/** What the game loop reports back to React during a story chapter. */
+interface StoryEvents {
+  checkpoint(c: { beat: number; label: string; flags: Flags; squad: Squad; team: ClassId[] }): void;
+  complete(r: {
+    flags: Flags; squad: Squad; team: ClassId[];
+    kills: number; score: number; wave: number; timeS: number; rams: number; fought: ClassId[];
+  }): void;
+  commend(id: string): void;
+  fall(): void;
+  fail(reason: string): void;
+}
+
 function hudKeyLabel(code: string): string {
   if (/^Key[A-Z]$/.test(code)) return code.slice(3);
   if (/^Digit[0-9]$/.test(code)) return code.slice(5);
@@ -345,6 +392,10 @@ const ForestSurvivalGame = () => {
 
   const [gameMode, setGameMode] = useState<'none' | 'classic' | 'multiplayer' | 'tutorial'>('none');
   const [showClassicMenu, setShowClassicMenu] = useState(false);
+  // Where the classic survival setup was opened from: the main menu's Solo
+  // (campaign finished) backs out to the main menu; the story hub's Survival
+  // card backs out to the hub.
+  const [classicFromStory, setClassicFromStory] = useState(false);
   const [showTutorialMenu, setShowTutorialMenu] = useState(false);
   const [gameStarted, setGameStarted] = useState(false);
   // Scene-build arming (see the effect just before the scene effect): the id
@@ -352,6 +403,46 @@ const ForestSurvivalGame = () => {
   // later — after the loader has painted.
   const runRequestRef = useRef(0);
   const [armedRun, setArmedRun] = useState(0);
+
+  // ── STORY CAMPAIGN (Solo) ────────────────────────────────────────────────
+  // Solo plays THE LONG SIGNAL. `storyLaunchRef` is the chapter the scene
+  // effect builds (read once at init, like the run modifier); the director
+  // it creates owns the chapter's flow and reaches React only on transitions.
+  const [showStoryMenu, setShowStoryMenu] = useState(false);
+  const [storyActive, setStoryActive] = useState(false);
+  const storyLaunchRef = useRef<StoryLaunch | null>(null);
+  const storyDirectorRef = useRef<StoryDirector | null>(null);
+  const storyHudRef = useRef<StoryHudEls>(emptyStoryHud());
+  const [storyObjective, setStoryObjective] = useState<ObjectiveView | null>(null);
+  const [storyLine, setStoryLine] = useState<LineView | null>(null);
+  const [storyTitle, setStoryTitle] = useState<TitleView | null>(null);
+  const [storyLetterbox, setStoryLetterbox] = useState(false);
+  const [storyChoice, setStoryChoice] = useState<ChoiceView | null>(null);
+  const [storyPrompt, setStoryPrompt] = useState<string | null>(null);
+  const [storyDriving, setStoryDriving] = useState(false);
+  // Story squad on the HUD panel (changes on join / leave only).
+  const [storySquadIds, setStorySquadIds] = useState<ClassId[]>([]);
+  const [storyChapterEnd, setStoryChapterEnd] = useState<ChapterEndInfo | null>(null);
+  const [storyFailReason, setStoryFailReason] = useState<string | null>(null);
+  /** Touch action button → the loop (hold = interact, tap = enter/exit the Mule). */
+  const storyTouchActionRef = useRef<((down: boolean) => void) | null>(null);
+  /** Saves / completion / commendations, called by the game loop. */
+  const storyEventsRef = useRef<StoryEvents | null>(null);
+  /** Commendations earned during the current chapter (for its end screen). */
+  const storyChapterCommendsRef = useRef<Commendation[]>([]);
+  /** Replays never write the campaign: their checkpoint lives here. */
+  const storyReplayCpRef = useRef<{ beat: number; flags: Flags; squad: Squad; team: ClassId[]; label: string } | null>(null);
+  // Signed-in players keep their saves on the account (one compact string,
+  // read only while in the menus — never subscribed during a run). Guests get
+  // the same campaign, kept in this tab's sessionStorage only.
+  const storyBlob = useQuery(api.story.getStory, isAuthenticated && !gameStarted ? {} : 'skip');
+  const saveStoryMutation = useMutation(api.story.saveStory);
+  useEffect(() => { if (showStoryMenu) void loadStoryRuntime().catch(() => { /* retried on Start */ }); }, [showStoryMenu]);
+  useEffect(() => {
+    if (!isAuthenticated) { storyStore.useGuest(); return; }
+    if (storyBlob === undefined) { if (!storyStore.isAccount) storyStore.setPending(); return; }
+    storyStore.useAccount(storyBlob, async (json) => (await saveStoryMutation({ story: json })).saved);
+  }, [isAuthenticated, storyBlob, saveStoryMutation]);
 
   // A run snapshots the server's current daily total before it begins adding
   // local events. Without this baseline, two shorter runs each reporting (for
@@ -408,13 +499,12 @@ const ForestSurvivalGame = () => {
   // 3 cards and gameplay is frozen until the player picks one. Resolved
   // through `wavePerkResolverRef` so the closure inside the game loop can
   // call back to the picker's "pick" handler without a stale reference.
-  // Throwable quick-select wheel (open while the next-throwable key is held).
-  const [throwWheel, setThrowWheel] = useState<{
-    hover: ThrowableKind | null;
-    selected: ThrowableKind;
-    counts: Record<ThrowableKind, number>;
-    unlimited: boolean;
-  } | null>(null);
+  // Combat wheel (guns + tactical gear) — open while the wheel key is held.
+  const [combatWheel, setCombatWheel] = useState<CombatWheelState | null>(null);
+  // Big top-of-screen announcements (weapon unlocks …), played one at a time.
+  const [topBanners, setTopBanners] = useState<TopBannerItem[]>([]);
+  // Power activation banner — immediate (a new power replaces the old one).
+  const [powerBanner, setPowerBanner] = useState<TopBannerItem | null>(null);
   const [wavePerkOffer, setWavePerkOffer] = useState<{
     wave: number;
     slots: (WavePerkId | null)[];
@@ -577,7 +667,7 @@ const ForestSurvivalGame = () => {
   const inMatchRef = useRef(false);
   const [multiplayerGameOver, setMultiplayerGameOver] = useState(false);
   const [multiplayerWinner, setMultiplayerWinner] = useState<string | null>(null);
-  const [multiplayerGameMode, setMultiplayerGameMode] = useState<'coop' | 'survival'>('coop');
+  const [multiplayerGameMode, setMultiplayerGameMode] = useState<MatchMode>('coop');
   const [isSpectating, setIsSpectating] = useState(false); // Track if local player is eliminated and spectating
   // Multiplayer: shown when the cursor is released (Escape) since MP never
   // pauses — the next click re-locks. Driven by the pointer-lock listener.
@@ -758,11 +848,30 @@ const ForestSurvivalGame = () => {
   useEffect(() => {
     try {
       if (!localStorage.getItem('gameSettings')) {
-        gameSettingsManager.setGraphicsPreset(detectHardwareTier().tier);
+        // The boot-time probe (main.tsx) normally already ran the benchmark.
+        gameSettingsManager.setGraphicsPreset((lastHardwareReport() ?? detectHardwareTier()).tier);
       }
     } catch { /* localStorage unavailable — keep defaults */ }
   }, []);
 
+
+  // HUD lanes (components/hudLane): the top-centre lane starts under the FPS
+  // pill when it's on. Touch starts it at the top edge — the lane is width-
+  // capped (--lane-max-w) to the gap between the HUD card and the weapon /
+  // pause buttons, so nothing there can collide.
+  useEffect(() => {
+    setLaneBase('top', isTouch ? 8 : userSettings.showFPS ? 40 : 10);
+    // Left column: touch starts at the top (the HUD card heads it); desktop
+    // starts under the screen edge with the achievement cards.
+    setLaneBase('left', isTouch ? 0 : 24);
+  }, [isTouch, userSettings.showFPS]);
+  // Desktop top-lane height limit tracks the window (touch measures its own).
+  useEffect(() => {
+    if (isTouch) return;
+    measureDesktopLane();
+    window.addEventListener('resize', measureDesktopLane);
+    return () => window.removeEventListener('resize', measureDesktopLane);
+  }, [isTouch]);
 
   // Sync user settings from the manager. The subscription covers EVERY change
   // path — updateSetting/updateSettings/resetToDefaults/importSettings all
@@ -1229,6 +1338,8 @@ const ForestSurvivalGame = () => {
     // off, the camera-shake offset is never applied (accessibility / motion
     // sickness), while recoil pitch-climb + FOV punch still read as weapon kick.
     let screenShakeOn = currentUserSettings.screenShake;
+    // Same live refresh for Camera Bob (gates the first-person body weight).
+    let cameraBobOn = currentUserSettings.cameraBob !== false;
     const sensitivityMultiplier = gameSettingsManager.getSensitivityMultiplier();
 
     // Determine configuration based on difficulty and mode
@@ -1291,6 +1402,9 @@ const ForestSurvivalGame = () => {
     const mp = isMultiplayer ? multiplayerManager : null;
     const isMpHost = !!mp && mp.isGameHost();
     const isMpGuest = !!mp && !isMpHost;
+    // DEATHMATCH (free-for-all PvP): no robots at all — players hunt each
+    // other, scavenge ammo, and respawn. See the PvP blocks below.
+    const isDeathmatch = !!mp && mp.getGameState()?.gameMode === 'deathmatch';
     // Guests show a brief "syncing" affordance until the host's first enemy
     // keyframe arrives; everyone else never sees it.
     mpWaitingForHostRef.current = isMpGuest;
@@ -1535,6 +1649,38 @@ const ForestSurvivalGame = () => {
 
     // Tutorial mode: force tutorial on + reduce difficulty for learning
     const isTutorialMode = gameMode === 'tutorial';
+    // ── STORY CAMPAIGN — the chapter this run plays (null in Free Play, the
+    // Tutorial and multiplayer). Read ONCE at init, like the run modifier.
+    // Every story system is created only when this is set (see the STORY
+    // CAMPAIGN RUNTIME block near the end of this effect), so the other modes
+    // pay nothing for it. These are `let`s so the earlier closures (damage,
+    // input, the renderer) can see them once the runtime block assigns them.
+    const storyLaunch: StoryLaunch | null = gameMode === 'classic' && !isMultiplayer ? storyLaunchRef.current : null;
+    const isStory = storyLaunch !== null;
+    let storyDirector: StoryDirector | null = null;
+    let storyCinematic = false;
+    let storyFrozen = false;
+    let storyInJeep = false;
+    // Story squad: robots hunt the Wardens through the ally pipeline; their
+    // blows are routed here (the stand-ins have no robot mesh to damage).
+    let storySquadHurt: ((ally: Enemy, dmg: number, from: THREE.Vector3) => void) | null = null;
+    let storySquadProxies: (() => readonly Enemy[]) | null = null;
+    let storyTimeScale = 1;
+    /** Hijack-spike / Subverter successes this run (story objectives count them). */
+    let storyHijacks = 0;
+    let storyHacks = 0;
+    let storyEngine: LoopVoice | null = null;
+    let storyUpdate: ((dt: number, rawDt: number) => void) | null = null;
+    let storyCameraOverride: (() => boolean) | null = null;
+    let storyRestoreCamera: (() => void) | null = null;
+    let storyProjectHud: (() => void) | null = null;
+    let storyKeyDown: ((e: KeyboardEvent) => boolean) | null = null;
+    let storyMouseDown: ((e: MouseEvent) => boolean) | null = null;
+    let storyExitJeep: (() => void) | null = null;
+    let storyDispose: (() => void) | null = null;
+    let storyMinimap: ((push: (x: number, z: number, color: string, kind: 'ally' | 'site') => void) => void) | null = null;
+    let storyPrewarm: ((x: number, z: number) => void) | null = null;
+    let storyEndPrewarm: (() => void) | null = null;
     // ── SQUAD COORDINATOR (solo, not the tutorial) ───────────────────────────
     // Surround slots + attack tokens for the engaged melee robots, grenade
     // awareness and predictive aim for shooters — see SquadCoordinator.ts.
@@ -1646,6 +1792,12 @@ const ForestSurvivalGame = () => {
       // the sky reads as a living atmosphere instead of a colour strobe.
       // A long run still sees the full day → dusk → night → dawn arc.
       dayCycleSystem.setCycleSpeed(0.22);
+      // Story: each chapter opens at its own hour, and the clock barely moves
+      // so dawn stays dawn (and the finale's twilight stays twilight).
+      if (storyLaunch) {
+        dayCycleSystem.setTime(storyLaunch.chapter.hour);
+        dayCycleSystem.setCycleSpeed(0.035);
+      }
     } else {
       dayCycleSystem.enableAutoCycle(false);
       // Set specific time based on mode (simplified to 3 modes)
@@ -1984,7 +2136,15 @@ const ForestSurvivalGame = () => {
      * Render one frame. When post-processing is enabled we drive the
      * three.js EffectComposer; otherwise we go straight to the canvas (Low preset).
      */
+    // Prop culling hook (TerrainInstancer.cull), bound once the instancer
+    // exists — late-bound so no render path can reach it before then.
+    let cullProps: (() => void) | null = null;
     const composePostFX = (delta: number = 0) => {
+      // Story: the cutscene / chase camera is swapped in for THIS draw only —
+      // gameplay (enemy aim, culling decisions, audio) keeps the player's eye.
+      const storyCam = storyCameraOverride ? storyCameraOverride() : false;
+      if (storyProjectHud) storyProjectHud();
+      cullProps?.();
       if (postFX) {
         postFX.render(delta);
       } else {
@@ -1992,6 +2152,7 @@ const ForestSurvivalGame = () => {
         renderer.render(scene, camera);
         gpuProfiler.end();
       }
+      if (storyCam && storyRestoreCamera) storyRestoreCamera();
       gpuProfiler.poll();
     };
 
@@ -2734,6 +2895,20 @@ const ForestSurvivalGame = () => {
     const waterBodies: THREE.Mesh[] = [];
     const CHUNK_SIZE = 100;
     const loadedChunks = new Set<string>();
+    // ── STRUCTURED ENDLESS WORLD (utils/WorldGen.ts) ─────────────────────
+    // Every chunk is generated under its own seed (the same region every time
+    // you come back), props follow groves / clearings / trails, and about one
+    // chunk in four hosts a scavenger site. Multiplayer derives the seed from
+    // the map so every player stands in the identical forest; solo rolls a
+    // fresh world each run.
+    const worldGen = new WorldGen(
+      isMultiplayer ? hashString(`forest-survival:${selectedMap}`)
+        : storyLaunch ? storyLaunch.seed
+          : (Math.random() * 0x100000000) >>> 0,
+    );
+    /** Scavenger sites in the loaded chunks, and the ones already looted this run. */
+    const worldSites = new Map<string, Poi>();
+    const lootedSites = new Set<string>();
 
     // ── GPU-INSTANCED WORLD PROPS ──────────────────────────────────────────
     // Every tree / rock / bush the chunk streamer scatters is absorbed into
@@ -2743,6 +2918,7 @@ const ForestSurvivalGame = () => {
     // problem. Props the instancer can't express (grass InstancedMesh fields,
     // anything non-standard) fall back to plain scene.add unchanged.
     const terrainInstancer = new TerrainInstancer(scene);
+    cullProps = () => terrainInstancer.cull(camera);
 
     // === RIGID-BODY PHYSICS (Rapier) ===
     // ONE shared world (see PhysicsWorld) for jointed robot corpses, rigid
@@ -2966,16 +3142,63 @@ const ForestSurvivalGame = () => {
       for (let attempt = 0; attempt < 8; attempt++) {
         x = startX + Math.random() * CHUNK_SIZE;
         z = startZ + Math.random() * CHUNK_SIZE;
+        if (worldGen.inSiteClearing(x, z)) continue;
         if (!overlapsTerrain(x, z, estRadius)) return { x, z, ok: true };
       }
       return { x, z, ok: false };
+    };
+    /**
+     * A free spot for a tree / rock / bush that also follows the world's
+     * structure: candidates are accepted by WorldGen's odds there (thick in
+     * groves, sparse in clearings, never on a trail or a site), so the
+     * forest grows in stands instead of an even carpet.
+     */
+    const findWorldSpot = (startX: number, startZ: number, estRadius: number, kind: 'tree' | 'rock' | 'bush') => {
+      for (let attempt = 0; attempt < 12; attempt++) {
+        const x = startX + Math.random() * CHUNK_SIZE;
+        const z = startZ + Math.random() * CHUNK_SIZE;
+        if (worldGen.inSiteClearing(x, z)) continue;
+        if (Math.random() > worldGen.propOdds(kind, x, z)) continue;
+        if (!overlapsTerrain(x, z, estRadius)) return { x, z, ok: true };
+      }
+      return { x: 0, z: 0, ok: false };
+    };
+
+    /** Lay out a scavenger site's set dressing (deterministic — seeded). */
+    const buildScavengerSite = (p: Poi) => {
+      const c = Math.cos(p.rot), sn = Math.sin(p.rot);
+      const put = (piece: 'crate' | 'sandbags' | 'barrels' | 'wall' | 'bunker', lx: number, lz: number, ry = 0) => {
+        addTerrainObject(biomeSystem.createSitePiece(piece, p.x + lx * c - lz * sn, p.z + lx * sn + lz * c, p.rot + ry));
+      };
+      if (p.kind === 'cache') {
+        put('crate', 0, 0);
+        put('crate', 1.7, 0.5, 0.4);
+        put('crate', 0.5, -1.6, 1.1);
+        put('sandbags', -3.4, 1.3, 0.9);
+        put('barrels', 3.6, -2.4);
+      } else {
+        put('bunker', 0, -7);
+        put('wall', -7, 1.5, Math.PI / 2);
+        put('wall', 7, 2.2, Math.PI / 2);
+        put('sandbags', -3, 5.2);
+        put('sandbags', 3.4, 5.6);
+        put('crate', -0.9, 0.6);
+        put('crate', 1.0, 0.2, 0.5);
+        put('crate', 0.1, 2.0, 1.2);
+        put('barrels', 5.2, -2.2);
+      }
     };
 
     const generateChunk = (chunkX: number, chunkZ: number) => {
       const chunkKey = `${chunkX},${chunkZ}`;
       if (loadedChunks.has(chunkKey)) return;
-
       loadedChunks.add(chunkKey);
+      // Every random choice the chunk makes (placement, the biome builders'
+      // sizes / rotations / variants) runs on this chunk's seed.
+      withSeededRandom(worldGen.chunkSeed(chunkX, chunkZ), () => generateChunkBody(chunkX, chunkZ, chunkKey));
+    };
+
+    const generateChunkBody = (chunkX: number, chunkZ: number, chunkKey: string) => {
       const startX = chunkX * CHUNK_SIZE;
       const startZ = chunkZ * CHUNK_SIZE;
 
@@ -3000,10 +3223,19 @@ const ForestSurvivalGame = () => {
       // Medium and above keep their full density (propDensityScale = 1).
       const propDensityScale = lowTier ? graphicsPreset.terrainDetail : 1.0;
 
-      // Generate trees based on biome density * map multiplier
-      const treesInChunk = Math.floor(CHUNK_SIZE * CHUNK_SIZE * biomeConfig.treeDensity * treeDensityMult * propDensityScale / 100);
+      // Scavenger site first, so the forest grows around it (its clearing is
+      // kept free of trees and brush). Not in the tutorial's training ground.
+      const site = isTutorialMode ? null : worldGen.poiFor(chunkX, chunkZ);
+      if (site) {
+        buildScavengerSite(site);
+        worldSites.set(chunkKey, site);
+      }
+
+      // Trees in stands: more candidates than before, each accepted by the
+      // grove / clearing / trail odds at its spot (see findWorldSpot).
+      const treesInChunk = Math.floor(CHUNK_SIZE * CHUNK_SIZE * biomeConfig.treeDensity * treeDensityMult * propDensityScale / 100 * 1.35);
       for (let i = 0; i < treesInChunk; i++) {
-        const spot = findFreeSpot(startX, startZ, 2.6);
+        const spot = findWorldSpot(startX, startZ, 2.6, 'tree');
         if (!spot.ok) continue; // Skip if no clear space — avoids overlapping trees
         addTerrainObject(biomeSystem.createTree(spot.x, spot.z, biome));
       }
@@ -3011,7 +3243,7 @@ const ForestSurvivalGame = () => {
       // Generate rocks based on biome density * map multiplier
       const rocksInChunk = Math.floor(CHUNK_SIZE * CHUNK_SIZE * biomeConfig.rockDensity * rockDensityMult * propDensityScale / 100);
       for (let i = 0; i < rocksInChunk; i++) {
-        const spot = findFreeSpot(startX, startZ, 2.2);
+        const spot = findWorldSpot(startX, startZ, 2.2, 'rock');
         if (!spot.ok) continue; // Skip if no clear space — avoids overlapping rocks
         addTerrainObject(biomeSystem.createRock(spot.x, spot.z, biome));
       }
@@ -3032,7 +3264,7 @@ const ForestSurvivalGame = () => {
       // bush that can't find clear ground is simply skipped.
       const bushesInChunk = Math.floor(CHUNK_SIZE * CHUNK_SIZE * biomeConfig.bushDensity * bushDensityMult * propDensityScale / 100);
       for (let i = 0; i < bushesInChunk; i++) {
-        const spot = findFreeSpot(startX, startZ, 1.5);
+        const spot = findWorldSpot(startX, startZ, 1.5, 'bush');
         if (!spot.ok) continue; // No clear ground — never clip into a solid prop
         addTerrainObject(biomeSystem.createBush(spot.x, spot.z, biome));
       }
@@ -3162,7 +3394,7 @@ const ForestSurvivalGame = () => {
         const ccz = parseInt(key.slice(comma + 1), 10) * CHUNK_SIZE + half;
         const ddx = ccx - playerX;
         const ddz = ccz - playerZ;
-        if (ddx * ddx + ddz * ddz > forgetR2) loadedChunks.delete(key);
+        if (ddx * ddx + ddz * ddz > forgetR2) { loadedChunks.delete(key); worldSites.delete(key); }
       }
     };
 
@@ -4257,7 +4489,7 @@ const ForestSurvivalGame = () => {
     // reads `activeAbility`.
     const activeClassId: ClassId = (isMultiplayer && multiplayerManager
       ? (multiplayerManager.getLocalPlayer().modelClass as ClassId | undefined)
-      : selectedCharacterRef.current) ?? 'ranger';
+      : storyLaunch ? storyLaunch.lead : selectedCharacterRef.current) ?? 'ranger';
     const activeAbility = getCharacterAbility(activeClassId);
     // `mpMods` name retained for the many downstream stat-stack sites; it now
     // applies the selected character's passive in EVERY mode, not just MP.
@@ -4371,51 +4603,160 @@ const ForestSurvivalGame = () => {
       selectGrenade(next);
     };
 
-    // ── QUICK-SELECT WHEEL ── held next-throwable key → a radial wheel; the
-    // mouse (pointer-locked deltas) picks a segment, releasing the key equips
-    // it. A tap of the same key just steps to the next throwable.
+    // ── DEATHMATCH (PvP) ─────────────────────────────────────────────────
+    // Shooter-side hit detection against the avatars the shooter SEES; the
+    // TARGET'S client applies the damage (it alone knows its true health) and,
+    // on a lethal hit, reports its own death with the credit. Bodies are a
+    // capsule from the feet to just above the eyes; the top band is the head.
+    const PVP_DAMAGE_SCALE = 0.6;      // a rifle body shot = 21 → ~5 to drop
+    const PVP_HEADSHOT = 1.9;
+    const PVP_BODY_R = 0.8;
+    const PVP_MAX_HIT = 220;           // receiver-side sanity clamp per hit
+    let pvpHitId = '';
+    let pvpHitT = 1;
+    let pvpHitHead = false;
+    const pvpHitPoint = new THREE.Vector3();
+    /** Who last shot us, and when (credits a PvP death). */
+    let pvpLastAttacker = '';
+    let pvpLastAttackAt = 0;
+    let pvpStreak = 0;
+    let pvpSupplyIn = 6;
+    let pvpRespawnTimer: number | null = null;
+    let matchClockEnded = false;
+
+    // ── COMBAT WHEEL ── one radial selector for guns AND tactical gear
+    // (utils/combatWheel.ts). HOLD the wheel key → it opens on the weapons
+    // page; scroll / RMB / the cycle-throwable key flip it to the tactical
+    // page; the mouse (pointer-locked deltas) picks a wedge and releasing the
+    // key equips it. A quick TAP swaps back to the last gun. It replaced the
+    // old 1–8 digit keys, scroll-wheel switching and the throwables-only wheel.
     let wheelOpen = false;
+    let wheelPage: WheelPage = 'weapons';
     let wheelKeyDownAt = 0;
     let wheelTimer: number | null = null;
-    let wheelHover: ThrowableKind | null = null;
+    let wheelHover: string | null = null;
+    let wheelPageFlipAt = 0;
+    /** The gun held before the current one (the tap-swap target). */
+    let lastWeapon: string | null = null;
+    /** GTA-style: the world eases into slow motion while the wheel is open (solo). */
+    let wheelTimeScale = 1;
+    /** The touch weapon button's wheel is up (TouchControls owns its UI). */
+    let touchWheelOpen = false;
+    const WHEEL_SLOWMO = 0.3;
+    const WHEEL_WEAPON_IDS = Object.keys(WEAPONS);
     const wheelVec = { x: 0, y: 0 };
+    const wheelSnapshot = (page: WheelPage, hover: string | null): CombatWheelState => ({
+      page,
+      hover,
+      currentWeapon,
+      weapons: WHEEL_WEAPON_IDS.map((w) => {
+        const owned = unlockedWeapons.includes(w);
+        const cap = effectiveMaxAmmo(w);
+        return {
+          id: w,
+          name: WEAPONS[w].name,
+          unlocked: owned,
+          mag: w === currentWeapon ? ammo : Math.min(cap, magAmmo[w] ?? cap),
+          reserve: unlimitedReserve ? null : (reserveAmmo[w] ?? 0),
+          dry: owned && !unlimitedReserve && roundsAvailable(w) <= 0,
+          unlockAt: effectiveUnlockScore(WEAPONS[w]),
+        };
+      }),
+      gear: THROWABLE_KINDS.map((k) => ({
+        id: k,
+        name: GRENADE_LABEL[k],
+        count: grenadeCount[k],
+        color: THROWABLES[k].color,
+        lethal: THROWABLES[k].lethal,
+        blurb: THROWABLES[k].blurb,
+      })),
+      selectedGear: selectedGrenade,
+      unlimitedGear: unlimitedThrowables,
+    });
     const pushWheel = () => {
-      setThrowWheel(wheelOpen ? {
-        hover: wheelHover,
-        selected: selectedGrenade,
-        counts: { ...grenadeCount },
-        unlimited: unlimitedThrowables,
-      } : null);
+      setCombatWheel(wheelOpen ? wheelSnapshot(wheelPage, wheelHover) : null);
+    };
+    const wheelIds = (): readonly string[] => (wheelPage === 'weapons' ? WHEEL_WEAPON_IDS : THROWABLE_KINDS);
+    const recomputeWheelHover = (): boolean => {
+      const ids = wheelIds();
+      const seg = wheelSegment(wheelVec.x, wheelVec.y, ids.length);
+      const hover = seg >= 0 ? ids[seg] : null;
+      if (hover === wheelHover) return false;
+      wheelHover = hover;
+      return true;
     };
     const openWheel = () => {
       wheelOpen = true;
+      wheelPage = 'weapons';
       wheelVec.x = 0; wheelVec.y = 0;
       wheelHover = null;
+      // Opening the wheel takes the hands off the trigger and out of the sights.
+      mouseDown = false;
+      isAiming = false;
       soundManager.play('weaponSwitch', 0.22, false, 1.6);
       pushWheel();
+    };
+    const setWheelPage = (page: WheelPage) => {
+      if (!wheelOpen || page === wheelPage) return;
+      wheelPage = page;
+      recomputeWheelHover();
+      soundManager.play('weaponSwitch', 0.16, false, 1.9);
+      pushWheel();
+    };
+    const flipWheelPage = () => {
+      // Trackpads fire a burst of wheel events per swipe — one flip per gesture.
+      const now = performance.now();
+      if (now - wheelPageFlipAt < 220) return;
+      wheelPageFlipAt = now;
+      setWheelPage(wheelPage === 'weapons' ? 'tactical' : 'weapons');
+    };
+    /** Equip a gun from the wheel / a tap. False (with a reason shown) when it can't. */
+    const wheelEquipWeapon = (w: string): boolean => {
+      if (w === currentWeapon) return true;
+      if (!WEAPONS[w]) return false;
+      if (tutorialLocks.combat) { tutorialLockedNotice(TUT_LOCK_COMBAT); return false; }
+      if (!unlockedWeapons.includes(w)) {
+        showPowerMessage(`${WEAPONS[w].name} locked — ${effectiveUnlockScore(WEAPONS[w]).toLocaleString()} pts needed`, 1600);
+        return false;
+      }
+      // Blocked mid-reload: the reload's completion would otherwise land on
+      // the NEW gun (the old scroll-switch bug).
+      if (isReloading) { showPowerMessage('Finish the reload first', 1100); return false; }
+      equipWeapon(w, 'wheel');
+      return true;
+    };
+    /** Select a throwable from the wheel. False when that kind is empty. */
+    const wheelSelectGear = (k: ThrowableKind): boolean => {
+      if (grenadeCount[k] <= 0 && !unlimitedThrowables) {
+        showPowerMessage(`No ${GRENADE_LABEL[k]} carried`, 1100);
+        return false;
+      }
+      if (k !== selectedGrenade) selectGrenade(k);
+      return true;
+    };
+    const quickSwapWeapon = () => {
+      if (lastWeapon && lastWeapon !== currentWeapon && unlockedWeapons.includes(lastWeapon)) {
+        wheelEquipWeapon(lastWeapon);
+      } else {
+        showPowerMessage(`Hold ${hudKeyLabel(kb().weaponWheel)} for the weapon wheel`, 1300);
+      }
     };
     const closeWheel = (commit: boolean) => {
       if (wheelTimer !== null) { window.clearTimeout(wheelTimer); wheelTimer = null; }
       if (!wheelOpen) return;
       wheelOpen = false;
-      if (commit && wheelHover && grenadeCount[wheelHover] > 0 && wheelHover !== selectedGrenade) selectGrenade(wheelHover);
+      if (commit && wheelHover) {
+        if (wheelPage === 'weapons') wheelEquipWeapon(wheelHover);
+        else wheelSelectGear(wheelHover as ThrowableKind);
+      }
       wheelHover = null;
       pushWheel();
     };
     const steerWheel = (dx: number, dy: number) => {
-      wheelVec.x = THREE.MathUtils.clamp(wheelVec.x + dx, -160, 160);
-      wheelVec.y = THREE.MathUtils.clamp(wheelVec.y + dy, -160, 160);
-      const len = Math.hypot(wheelVec.x, wheelVec.y);
-      let hover: ThrowableKind | null = null;
-      if (len > 28) {
-        // 0 = straight up, clockwise — matches the wheel's layout.
-        const ang = (Math.atan2(wheelVec.x, -wheelVec.y) + Math.PI * 2) % (Math.PI * 2);
-        const seg = Math.round(ang / ((Math.PI * 2) / THROWABLE_KINDS.length)) % THROWABLE_KINDS.length;
-        hover = THROWABLE_KINDS[seg];
-      }
-      if (hover !== wheelHover) {
-        wheelHover = hover;
-        if (hover) soundManager.play('weaponSwitch', 0.12, false, 2.1);
+      wheelVec.x = THREE.MathUtils.clamp(wheelVec.x + dx, -WHEEL_STEER_CLAMP, WHEEL_STEER_CLAMP);
+      wheelVec.y = THREE.MathUtils.clamp(wheelVec.y + dy, -WHEEL_STEER_CLAMP, WHEEL_STEER_CLAMP);
+      if (recomputeWheelHover()) {
+        if (wheelHover) soundManager.play('weaponSwitch', 0.12, false, 2.1);
         pushWheel();
       }
     };
@@ -4540,6 +4881,35 @@ const ForestSurvivalGame = () => {
       const spot = findPickupSpot(x, z, 1.2, 3.6);
       spawnAmmoPickup(spot.x, spot.z, drop.weapon, drop.rounds, rules.liveCap);
     };
+    /**
+     * Fill a scavenger site's crates: ammunition for the player's own guns
+     * (a random owned gun with room per box — no favouring the gun in hand),
+     * often a throwable, and at an outpost sometimes a power-up. Per-client
+     * like every other drop.
+     */
+    const stockScavengerSite = (site: Poi) => {
+      const outpost = site.kind === 'outpost';
+      const owned = unlockedWeapons.filter(isGunKey);
+      const boxes = outpost ? 3 : 2;
+      for (let i = 0; i < boxes; i++) {
+        const cands = owned.filter((w) => (reserveAmmo[w] ?? 0) < reserveCapOf(w));
+        if (cands.length === 0) break;
+        const w = cands[Math.floor(Math.random() * cands.length)];
+        const rounds = Math.max(1, Math.round(AMMO[w].dropRounds * (1.1 + Math.random() * 0.6)));
+        const spot = findPickupSpot(site.x, site.z, 1.4, Math.max(3, site.radius * 0.45));
+        spawnAmmoPickup(spot.x, spot.z, w, rounds, 99);
+      }
+      if (Math.random() < (outpost ? 0.7 : 0.4)) {
+        const spot = findPickupSpot(site.x, site.z, 1.4, Math.max(3, site.radius * 0.45));
+        spawnPickup(spot.x, spot.z, 'grenade', false, rollThrowableDrop());
+      }
+      if (outpost && Math.random() < 0.5) {
+        const spot = findPickupSpot(site.x, site.z, 1.6, Math.max(3.5, site.radius * 0.5));
+        spawnPickup(spot.x, spot.z, randomLoot());
+      }
+      showPowerMessage(outpost ? 'Outpost found — scavenge the supplies' : 'Supply cache found', 2200);
+      soundManager.play('grenade_pickup', 0.35, false, 0.8);
+    };
     /** Set while a blast kill is being resolved (ragdolls launch from it). */
     let blastKillPos: THREE.Vector3 | null = null;
     let wavePowerupCap = 1;
@@ -4578,7 +4948,11 @@ const ForestSurvivalGame = () => {
     let nextShotAt = 0;
     let isReloading = false;
     // Tutorial mode hands the player every weapon so they can try them all.
-    const unlockedWeapons = isTutorialMode ? Object.keys(WEAPONS) : ['pistol'];
+    // Deathmatch: every gun is on the wheel from the start (all EMPTY but the
+    // sidearm — the fight is over the ammo), except the robot-hacking deck.
+    const unlockedWeapons = isTutorialMode ? Object.keys(WEAPONS)
+      : isDeathmatch ? Object.keys(WEAPONS).filter((w) => w !== 'subverter')
+      : ['pistol'];
 
     // ── AMMUNITION (see utils/AmmoSystem.ts) ─────────────────────────────
     // Every gun keeps its OWN magazine (`magAmmo`; the gun in hand's live
@@ -4597,12 +4971,27 @@ const ForestSurvivalGame = () => {
     /** Carry cap of a gun's reserve (the Drum Magazine perk raises it too). */
     const reserveCapOf = (w: string): number => isGunKey(w) ? Math.round(AMMO[w].reserveCap * perkBonuses.maxAmmoMult) : 0;
     const reserveOf = (w: string): number => unlimitedReserve ? Infinity : (reserveAmmo[w] ?? 0);
-    /** A gun joins the loadout with its starting reserve (its magazine fills on first equip). */
-    const grantWeaponAmmo = (w: string) => {
+    /**
+     * A gun joins the loadout EMPTY — no magazine, no reserve: every round is
+     * scavenged (robot drops, supply caches, airdrops, the Ammo power-up). The
+     * starting sidearm is the one exception (`loaded`: its first magazine is
+     * the live `ammo`), so a run can begin. The tutorial keeps unlimited
+     * practice ammo (full magazines, ∞ reserve).
+     */
+    const grantWeaponAmmo = (w: string, loaded = false) => {
       if (!isGunKey(w) || reserveAmmo[w] !== undefined) return;
-      reserveAmmo[w] = startingReserve(w, ammoRulesNow(), perkBonuses.maxAmmoMult);
+      if (unlimitedReserve) {
+        reserveAmmo[w] = startingReserve(w, ammoRulesNow(), perkBonuses.maxAmmoMult);
+        return;
+      }
+      reserveAmmo[w] = 0;
+      if (!loaded) magAmmo[w] = 0;
     };
-    for (const w of unlockedWeapons) grantWeaponAmmo(w);
+    for (const w of unlockedWeapons) grantWeaponAmmo(w, w === currentWeapon);
+    /** Queue a big top-of-screen banner (they play one after another). */
+    const pushTopBanner = (item: TopBannerItem) => {
+      setTopBanners((q) => (q.length >= 4 ? q : [...q, item]));
+    };
     let isAiming = false;
     // ── MOBILE AUTO-AIM (CODM-style) ──────────────────────────────────────
     // Touch has NO dedicated ADS button. Instead, pressing FIRE auto-engages
@@ -4646,7 +5035,25 @@ const ForestSurvivalGame = () => {
     // clear at all, leaving a PERMANENT popup on screen for the rest of the
     // run. One managed timer, always scoped to the newest message.
     let powerMsgTimer: number | null = null;
+    /** Set while applyPower runs: its announcement becomes the activation banner. */
+    let powerBannerFor: HeldPower | null = null;
     const showPowerMessage = (msg: string, ms = 2000, tone: 'info' | 'warn' = 'info') => {
+      if (powerBannerFor !== null && tone === 'info') {
+        const type = powerBannerFor;
+        const Icon = POWER_ICONS[type];
+        const hex = `#${(POWER_BURST_COLOR[type] ?? 0xff5a5f).toString(16).padStart(6, '0')}`;
+        const dot = msg.indexOf('·');
+        setPowerBanner({
+          id: `power-${type}-${performance.now()}`,
+          eyebrow: 'Power engaged',
+          title: dot > 0 ? msg.slice(0, dot).trim() : POWER_LABELS[type],
+          subtitle: dot > 0 ? msg.slice(dot + 1).trim() : (msg !== POWER_LABELS[type] ? msg : undefined),
+          art: Icon ? <Icon style={{ width: '100%', height: '100%', color: hex, filter: `drop-shadow(0 0 8px ${hex})` }} strokeWidth={1.6} /> : undefined,
+          accent: hex,
+          ms: Math.max(1800, Math.min(2800, ms + 400)),
+        });
+        return;
+      }
       setPowerUpMessage(msg);
       // Bump the render key + publish the duration so the pill restarts its
       // entrance→hold→collapse keyframe scaled to `ms`. The collapse is the
@@ -4706,13 +5113,29 @@ const ForestSurvivalGame = () => {
 
     // Check and unlock weapons based on score (difficulty-scaled threshold).
     const checkWeaponUnlocks = () => {
+      if (isDeathmatch) return false; // the deathmatch loadout is fixed (all guns, all empty)
+      // Story: the arsenal is the story's (pistol first, the rest found chapter
+      // by chapter via storyGrantArsenal) — score never unlocks a gun there.
+      if (isStory) return false;
       let newUnlock = false;
       Object.keys(WEAPONS).forEach(weaponKey => {
         const weapon = WEAPONS[weaponKey];
         if (score >= effectiveUnlockScore(weapon) && !unlockedWeapons.includes(weaponKey)) {
           unlockedWeapons.push(weaponKey);
           grantWeaponAmmo(weaponKey);
-          showPowerMessage(`${weapon.name} Unlocked`, 3000);
+          const ammoNote = unlimitedReserve || !isGunKey(weaponKey)
+            ? 'On your weapon wheel now'
+            : `Arrives empty — scavenge ${AMMO[weaponKey].label.toLowerCase()} (${AMMO[weaponKey].caliber}) to load it`;
+          pushTopBanner({
+            id: `unlock-${weaponKey}-${performance.now()}`,
+            eyebrow: 'New weapon unlocked',
+            title: weapon.name,
+            subtitle: ammoNote,
+            art: <GunIcon id={weaponKey} style={{ width: '100%', height: '100%' }} />,
+            accent: '#2ee8b4',
+            ms: 4200,
+          });
+          soundManager.play('cue_achievement', 0.55, false, 0.9);
           newUnlock = true;
         }
       });
@@ -4778,6 +5201,8 @@ const ForestSurvivalGame = () => {
     const ALLY_AGGRO_RADIUS = 12;     // hostiles this close may turn on an ally
     const ALLY_AGGRO_MS = 4500;       // … and keep at it after it hits them
     const ALLY_AGGRO_CAP = 1;         // unprovoked attackers per ally at once
+    const STORY_MATE_AGGRO_RADIUS = 24; // story squadmates draw more of the fight …
+    const STORY_MATE_AGGRO_CAP = 2;     // … and can be swarmed by two at once
     const ALLY_DAMAGE_TAKEN = 0.45;   // the rewrite hardens its servo armour
     /** Unprovoked hostiles on each ally this frame (cleared with liveAllies). */
     const allyAggroCount = new Map<Enemy, number>();
@@ -5420,8 +5845,12 @@ const ForestSurvivalGame = () => {
     const retireBulletMesh = (b: Bullet) => {
       scene.remove(b.mesh);
       if (!b.isRocket && _bulletMeshPool.length < 40) {
-        _bulletMeshPool.push(b.mesh as THREE.Group);
+        const g = b.mesh as THREE.Group;
+        g.scale.set(1, 1, 1);
+        for (let c = 0; c < g.children.length; c++) g.children[c].position.set(0, 0, 0);
+        _bulletMeshPool.push(g);
       }
+      b.visT = 0;
       if (_bulletRecordPool.length < 64) _bulletRecordPool.push(b);
     };
 
@@ -6624,6 +7053,7 @@ const ForestSurvivalGame = () => {
       spawnDist?: number,
       spawnBearing?: number,
     ): number => {
+      if (isDeathmatch) return 0; // PvP: players are the only targets
       const adaptiveMax = smartEnemyManager.getCurrentMaxEnemies();
       const hardish = classicDifficulty === 'hard' || classicDifficulty === 'adaptive';
       // Spread the batch's spawn bearings evenly around the player (random
@@ -7327,7 +7757,7 @@ const ForestSurvivalGame = () => {
     };
 
     // Guests don't seed the opening wave — they receive enemies from the host.
-    if (!isMpGuest) spawnWave();
+    if (!isMpGuest && !isDeathmatch && !isStory) spawnWave();
 
     // Movement
     const keys: Keys = {};
@@ -7507,6 +7937,11 @@ const ForestSurvivalGame = () => {
     // Hoisted so the keydown handler (defined earlier) can call it.
     function applyPower(type: HeldPower) {
       const nowMs = Date.now();
+      powerBannerFor = type;
+      try { applyPowerEffect(type, nowMs); } finally { powerBannerFor = null; }
+      applyPowerFlourish(type);
+    }
+    function applyPowerEffect(type: HeldPower, nowMs: number) {
       switch (type) {
         case 'overcharge':
           overchargeActive = true;
@@ -7622,6 +8057,8 @@ const ForestSurvivalGame = () => {
           break;
         }
       }
+    }
+    function applyPowerFlourish(type: HeldPower) {
       // Quick cast flourish — a theme-coloured AAA activation burst (core
       // flash + twin ground shockwave rings + rising energy pillar + spark
       // motes) at the player's feet. Every power gets one except the nuke,
@@ -7713,7 +8150,15 @@ const ForestSurvivalGame = () => {
           // The crate delivers it loaded, with at least a full starting reserve.
           ammo = effectiveMaxAmmo(pick);
           if (isGunKey(pick)) reserveAmmo[pick] = Math.max(reserveAmmo[pick] ?? 0, startingReserve(pick, ammoRulesNow(), perkBonuses.maxAmmoMult));
-          showPowerMessage(`Mystery Box · ${WEAPONS[pick].name}`, 2200);
+          pushTopBanner({
+            id: `mystery-${pick}-${performance.now()}`,
+            eyebrow: 'Mystery box',
+            title: WEAPONS[pick].name,
+            subtitle: 'Delivered loaded, with spare rounds',
+            art: <GunIcon id={pick} style={{ width: '100%', height: '100%' }} />,
+            accent: '#c9a6ff',
+            ms: 3200,
+          });
           if (gameSettingsManager.getSetting('killFeed')) addKillFeedEntry(`Mystery: ${WEAPONS[pick].name}`, 'powerup');
           createParticles(camera.position, 0xbb33ff, 22);
           updateGameState();
@@ -8327,6 +8772,19 @@ const ForestSurvivalGame = () => {
     // tilted off a side hit — on an under-damped spring (one snap, one small
     // return), scaled by the damage. Gated by the Screen Shake setting.
     const hurtKick = { p: 0, y: 0, r: 0, vp: 0, vy: 0, vr: 0 };
+    // First-person body weight (MotionDynamics): the view dips into a sprint
+    // start, lifts as you brake, tilts into a strafe — plus a gentle side-to-
+    // side sway with the stride (the hips shifting over each planted foot).
+    // All of it rides the Camera Bob setting.
+    const camDyn = newBodyDyn();
+    let walkSwayRoll = 0;
+    // Stride weight-shift (rad of chassis roll per stride) by build: the heavy
+    // frames lumber, the light ones skitter tight and upright.
+    const gaitSwayFor = (e: Enemy): number =>
+      e.type === 'tank' || e.type === 'boss' || e.type === 'bulwark' ? 0.06
+        : e.isMiniBoss ? 0.05
+          : e.type === 'fast' || e.type === 'leaper' ? 0.02
+            : 0.035;
     const triggerAbilityCam = (pitch: number, roll: number) => {
       abilityKickPitch = pitch;
       abilityKickRoll = roll;
@@ -8416,12 +8874,13 @@ const ForestSurvivalGame = () => {
     /**
      * Equip a gun. The outgoing gun keeps whatever is in its magazine; the
      * incoming one comes up with ITS magazine (full the first time). Every
-     * switch path goes through here — digit keys, the wheel, a Mystery crate,
-     * the out-of-ammo auto-switch.
+     * switch path goes through here — the combat wheel, its tap-swap, the
+     * touch wheel, a Mystery crate, the out-of-ammo auto-switch.
      */
     const equipWeapon = (name: string, sound: 'switch' | 'wheel' | 'none' = 'switch') => {
       if (name === currentWeapon) return;
       magAmmo[currentWeapon] = ammo;
+      lastWeapon = currentWeapon;
       currentWeapon = name;
       refreshMasteryBonus();
       grantWeaponAmmo(name);
@@ -8434,6 +8893,17 @@ const ForestSurvivalGame = () => {
       tutorial.recordAction('switch_weapon', 1);
       updateGameState();
     };
+    // The touch weapon button opens the same combat wheel and equips through
+    // the same paths (cleared at teardown).
+    combatWheelBridge.set({
+      snapshot: (page) => wheelSnapshot(page, null),
+      equipWeapon: (w) => !paused && !isGameOver && wheelEquipWeapon(w),
+      selectGear: (k) => !paused && !isGameOver && wheelSelectGear(k),
+      setTouchOpen: (open) => {
+        touchWheelOpen = open;
+        if (open) { mouseDown = false; isAiming = false; }
+      },
+    });
     /** Rounds a gun can fire right now (magazine + reserve). */
     const roundsAvailable = (w: string): number =>
       (w === currentWeapon ? ammo : (magAmmo[w] ?? effectiveMaxAmmo(w))) + reserveOf(w);
@@ -8566,6 +9036,10 @@ const ForestSurvivalGame = () => {
       // holding C flickered the crouch toggle.
       if (e.repeat) return;
 
+      // Story: cutscenes (Space next / Esc skip), decisions, the Mule's
+      // controls and the context interact key (hold at a console, F at the Mule).
+      if (storyKeyDown && storyKeyDown(e)) return;
+
       // Photo Mode owns the keyboard: movement keys (set above) reposition the
       // camera; Escape leaves the mode; everything else (shoot/reload/weapons)
       // is swallowed so the frozen shot can't be disturbed.
@@ -8634,7 +9108,7 @@ const ForestSurvivalGame = () => {
         tutorialLockedNotice(TUT_LOCK_ABILITY);
         return;
       }
-      if ((e.code === b.reload || e.code === b.melee || e.code === b.grenade || e.code === b.cycleGrenade || e.code === b.prevThrowable) && tutorialLocks.combat) {
+      if ((e.code === b.reload || e.code === b.melee || e.code === b.grenade || e.code === b.weaponWheel || e.code === b.cycleThrowable) && tutorialLocks.combat) {
         tutorialLockedNotice(TUT_LOCK_COMBAT);
         return;
       }
@@ -8690,18 +9164,22 @@ const ForestSurvivalGame = () => {
         requestThrow();
         return;
       }
-      if (e.code === b.cycleGrenade && !paused && !isGameOver && !tutorialActiveRef.current) {
-        // Tap → next; hold → the quick-select wheel (resolved on key-up).
+      // COMBAT WHEEL — hold → the wheel (weapons page first); a tap swaps back
+      // to the last gun. Resolved on key-up. Auto-repeat is ignored.
+      if (e.code === b.weaponWheel && !paused && !isGameOver && !tutorialActiveRef.current) {
+        if (e.repeat) return;
         wheelKeyDownAt = performance.now();
         if (wheelTimer !== null) window.clearTimeout(wheelTimer);
         wheelTimer = window.setTimeout(() => {
           wheelTimer = null;
-          if (keys[kb().cycleGrenade] && !paused && !isGameOver) openWheel();
-        }, 230);
+          if (keys[kb().weaponWheel] && !paused && !isGameOver && !playerEliminated) openWheel();
+        }, WHEEL_HOLD_MS);
         return;
       }
-      if (e.code === b.prevThrowable && !paused && !isGameOver && !tutorialActiveRef.current) {
-        cycleGrenade(-1);
+      // Next throwable — or, while the wheel is open, flip its page.
+      if (e.code === b.cycleThrowable && !paused && !isGameOver && !tutorialActiveRef.current) {
+        if (wheelOpen) { if (!e.repeat) flipWheelPage(); return; }
+        cycleGrenade(1);
         return;
       }
 
@@ -8738,35 +9216,6 @@ const ForestSurvivalGame = () => {
         }
       }
 
-      // Weapon switching with unlock check
-      const weaponKeys: Record<string, string> = {
-        'Digit1': 'pistol',
-        'Digit2': 'rifle',
-        'Digit3': 'shotgun',
-        'Digit4': 'smg',
-        'Digit5': 'sniper',
-        'Digit6': 'minigun',
-        'Digit7': 'launcher',
-        'Digit8': 'subverter'
-      };
-
-      if (weaponKeys[e.code] && tutorialLocks.combat) {
-        tutorialLockedNotice(TUT_LOCK_COMBAT);
-        return;
-      }
-
-      if (weaponKeys[e.code] && !isReloading) {
-        const weaponName = weaponKeys[e.code];
-        if (unlockedWeapons.includes(weaponName) && weaponName !== currentWeapon) {
-          // Guard against re-selecting the current weapon. Magazines persist per
-          // gun (equipWeapon), so a switch is never a free reload.
-          equipWeapon(weaponName);
-        } else if (!unlockedWeapons.includes(weaponName)) {
-          const weapon = WEAPONS[weaponName];
-          showPowerMessage(`${weapon.name} Locked — ${effectiveUnlockScore(weapon)} pts needed`);
-        }
-      }
-
       if (e.code === b.reload) {
         // Mid-reload, R becomes the ACTIVE RELOAD check (perfect window on
         // the ring finishes the reload early); otherwise it starts one.
@@ -8784,12 +9233,12 @@ const ForestSurvivalGame = () => {
 
     const onKeyUp = (e: KeyboardEvent) => {
       keys[e.code] = false;
-      if (e.code === kb().cycleGrenade && wheelKeyDownAt > 0) {
+      if (e.code === kb().weaponWheel && wheelKeyDownAt > 0) {
         wheelKeyDownAt = 0;
         if (wheelOpen) closeWheel(true);
         else {
           if (wheelTimer !== null) { window.clearTimeout(wheelTimer); wheelTimer = null; }
-          if (!paused && !isGameOver && !tutorialActiveRef.current && !tutorialLocks.combat) cycleGrenade(1);
+          if (!paused && !isGameOver && !playerEliminated && !tutorialActiveRef.current && !tutorialLocks.combat) quickSwapWeapon();
         }
       }
     };
@@ -8810,7 +9259,10 @@ const ForestSurvivalGame = () => {
       const inMultiplayerGame = isMultiplayer || gameMode === 'multiplayer';
       if (!locked && !paused && !isGameOver && !inMultiplayerGame
           && !tutorialActiveRef.current && !photoModeRef.current
-          && !wavePerkActiveRef.current) {
+          && !wavePerkActiveRef.current
+          // Story: a decision / the chapter-end screen release the cursor on
+          // purpose, and Esc (the cutscene skip) also drops the lock.
+          && !storyFrozen && !storyCinematic) {
         paused = true;
         setIsPaused(true);
       }
@@ -8966,6 +9418,7 @@ const ForestSurvivalGame = () => {
 
       // ── Overclock the target ──
       best.hacked = true;
+      storyHacks++;
       best.hackTimeLeft = HACK_DURATION;
       best.hackDuration = HACK_DURATION;
       best.hackNextSparkAt = 0;
@@ -9225,6 +9678,8 @@ const ForestSurvivalGame = () => {
         if (sentinel.hp <= 0) {
           sentinel.destroyed = true;
           spawnExplosionFX(sentinel.mesh.position.clone());
+          // The turret's magazine goes up with it — TNT beside it cooks off.
+          detonateBarrelsNear(sentinel.mesh.position.x, sentinel.mesh.position.z, 3.2);
           scene.remove(sentinel.mesh);
           const sentinelReward = Math.round(150 * scoreDiffMult * runModifierScoreMult);
           score += sentinelReward;
@@ -9276,6 +9731,25 @@ const ForestSurvivalGame = () => {
     const _audioFwd = new THREE.Vector3();
     const _audioUp = new THREE.Vector3();
     const _shotMuzzlePos = new THREE.Vector3();
+    const _shotInvQ = new THREE.Quaternion();
+    // ── PER-WEAPON ROUNDS ──
+    // Every gun's tracer has its own weight: the pistol / SMG spit short, thin
+    // streaks, the rifle a standard round, the minigun a long hot stream, the
+    // sniper a heavy, very long streak you can follow downrange, and shotgun
+    // pellets are tiny flecks. (w = girth, l = length along the flight axis.)
+    const TRACER_PROFILE: Record<string, { w: number; l: number }> = {
+      pistol: { w: 0.8, l: 0.72 },
+      smg: { w: 0.72, l: 0.82 },
+      rifle: { w: 1, l: 1 },
+      minigun: { w: 1.08, l: 1.3 },
+      shotgun: { w: 0.55, l: 0.45 },
+      sniper: { w: 1.15, l: 2.2 },
+    };
+    // The visible round leaves the BORE and eases onto the aim line over this
+    // long (seconds) — hit-testing stays on the camera ray (so the crosshair is
+    // always truthful), only the visual converges. Rounds used to appear out of
+    // the centre of the screen, which is what made them read as "lasers".
+    const MUZZLE_CONVERGE_S = 0.085;
     const _shotSmokeDir = new THREE.Vector3();
     const _shotDir = new THREE.Vector3();
     const _NEG_Z = new THREE.Vector3(0, 0, -1);
@@ -9370,6 +9844,11 @@ const ForestSurvivalGame = () => {
         gunLightOffAt = nowShot + 50;
 
         const isLauncher = currentWeapon === 'launcher';
+        gunModel.getMuzzleWorldPosition(_shotMuzzlePos);
+        // Scoped ADS swaps the 3D gun for the 2D scope picture — the round
+        // then leaves from the centre of the glass, not a hidden barrel.
+        if (gunModel.getScopeBlend() > 0.5) _shotMuzzlePos.copy(camera.position);
+        const tracerProf = TRACER_PROFILE[currentWeapon] ?? TRACER_PROFILE.rifle;
 
         for (let i = 0; i < bulletsToFire; i++) {
           // Per-pellet aim direction in a hoisted scratch — its final value is
@@ -9405,6 +9884,7 @@ const ForestSurvivalGame = () => {
             // never changes, so orienting ONCE here is exact and costs nothing
             // per frame. Same -Z convention the rocket above uses.
             bullet.quaternion.setFromUnitVectors(_NEG_Z, direction);
+            bullet.scale.set(tracerProf.w, tracerProf.w, tracerProf.l);
           }
           scene.add(bullet);
 
@@ -9447,6 +9927,21 @@ const ForestSurvivalGame = () => {
             rec.pierceLeft = (rec.pierceLeft ?? 0) + perkBonuses.bulletPierce;
             if ((rec.pierceRetain ?? 0) < 0.6) rec.pierceRetain = 0.65;
           }
+          rec.weaponKey = currentWeapon;
+          // Muzzle convergence (visual only): park the visible parts at the
+          // bore — in the group's local, pre-scale frame — and let the update
+          // loop ease them onto the true line.
+          if (!isLauncher) {
+            if (!rec.visOff) rec.visOff = new THREE.Vector3();
+            rec.visOff.subVectors(_shotMuzzlePos, camera.position)
+              .applyQuaternion(_shotInvQ.copy(bullet.quaternion).invert());
+            rec.visOff.x /= tracerProf.w; rec.visOff.y /= tracerProf.w; rec.visOff.z /= tracerProf.l;
+            rec.visT = MUZZLE_CONVERGE_S;
+            const ch = bullet.children;
+            for (let c = 0; c < ch.length; c++) ch[c].position.copy(rec.visOff);
+          } else {
+            rec.visT = 0;
+          }
           bullets.push(rec);
 
           // Bullet tracer — rockets skip it (they trail their own exhaust glow).
@@ -9456,7 +9951,8 @@ const ForestSurvivalGame = () => {
           // the endpoint extends along the scaled velocity, not the unit aim.)
           if (!isLauncher) {
             _shotTracerEnd.copy(camera.position).addScaledVector(rec.velocity, 50);
-            const tracer = new BulletTracer(scene, camera.position, _shotTracerEnd, weapon.bulletColor);
+            // From the BORE to the aim point — the flash-line leaves the gun.
+            const tracer = new BulletTracer(scene, _shotMuzzlePos, _shotTracerEnd, weapon.bulletColor);
             bulletTracers.push(tracer);
           }
         }
@@ -9535,6 +10031,8 @@ const ForestSurvivalGame = () => {
       // Block aim / shoot / pointer-re-lock so a stray click can't fire a
       // shot through the overlay or grab the cursor back mid-pick.
       if (wavePerkActiveRef.current) return;
+      // Story: a click advances a cutscene; nothing fires from the driver's seat.
+      if (storyMouseDown && storyMouseDown(e)) return;
 
       // Photo Mode: dragging on the canvas free-looks (no pointer lock so the
       // adjustment panel stays clickable). Clicks on the panel have a different
@@ -9544,6 +10042,12 @@ const ForestSurvivalGame = () => {
           photoDragging = true;
           e.preventDefault();
         }
+        return;
+      }
+
+      // Combat wheel open: RMB flips its page, nothing fires or aims.
+      if (wheelOpen) {
+        if (e.button === 2) flipWheelPage();
         return;
       }
 
@@ -9644,6 +10148,8 @@ const ForestSurvivalGame = () => {
         steerWheel(e.movementX, e.movementY);
         return;
       }
+      // Story cutscenes and decisions own the camera — the player can't look around in them.
+      if (storyCinematic || storyFrozen) return;
       if (!paused && !isGameOver) {
         if (document.pointerLockElement === renderer.domElement || mouseDown) {
           // Mouse only updates the BASE aim (`euler`). The render loop
@@ -9664,7 +10170,8 @@ const ForestSurvivalGame = () => {
 
     document.addEventListener('mousemove', onMouseMove);
 
-    // Mouse wheel weapon switching
+    // Mouse wheel: Photo Mode zoom, and the combat wheel's page flip. (It no
+    // longer cycles weapons — the combat wheel replaced that.)
     const onMouseWheel = (e: WheelEvent) => {
       // Photo Mode: scroll zooms the lens (FOV). Scroll up = zoom in.
       if (photoModeRef.current) {
@@ -9672,26 +10179,9 @@ const ForestSurvivalGame = () => {
         photoFov = Math.max(PHOTO_FOV_MIN, Math.min(PHOTO_FOV_MAX, photoFov + (e.deltaY > 0 ? 4 : -4)));
         return;
       }
-      // Blocked mid-reload for parity with the digit keys — a wheel flick used
-      // to abandon the reload animation while its completion timer kept running
-      // and then filled the NEW weapon to the OLD weapon's mag size.
-      if (!paused && !isGameOver && !isReloading && !tutorialLocks.combat) {
+      if (wheelOpen) {
         e.preventDefault();
-
-        const weaponKeys = Object.keys(WEAPONS);
-        const unlockedKeys = weaponKeys.filter(key => unlockedWeapons.includes(key));
-        const currentIndex = unlockedKeys.indexOf(currentWeapon);
-
-        let next = currentWeapon;
-        if (e.deltaY > 0) {
-          // Scroll down - next weapon
-          next = unlockedKeys[(currentIndex + 1) % unlockedKeys.length];
-        } else if (e.deltaY < 0) {
-          // Scroll up - previous weapon
-          next = unlockedKeys[(currentIndex - 1 + unlockedKeys.length) % unlockedKeys.length];
-        }
-        // Same equip path as the digit keys (per-gun magazines + mastery).
-        equipWeapon(next, 'wheel');
+        if (Math.abs(e.deltaY) > 1) flipWheelPage();
       }
     };
 
@@ -9729,7 +10219,6 @@ const ForestSurvivalGame = () => {
         maxAmmo: effectiveMaxAmmo(currentWeapon),
         reserveAmmo: unlimitedReserve ? 0 : (reserveAmmo[currentWeapon] ?? 0),
         reserveUnlimited: unlimitedReserve,
-        dryWeapons: unlimitedReserve ? [] : unlockedWeapons.filter((w) => roundsAvailable(w) <= 0),
         score,
         enemiesKilled,
         wave,
@@ -9740,7 +10229,6 @@ const ForestSurvivalGame = () => {
         currentWeapon,
         unlockedWeapons: [...unlockedWeapons],
         weaponMastery: masteryHud,
-        weaponUnlockMult: weaponUnlockMultNow(),
       });
     };
 
@@ -9957,6 +10445,9 @@ const ForestSurvivalGame = () => {
     // Reused outward-normal for stamping environment bullet decals (never
     // retained by the decal system, which copies it in).
     const _decalNormal = new THREE.Vector3();
+    const _wImpactDir = new THREE.Vector3();
+    const _impactN = new THREE.Vector3();
+    const _ricoDir = new THREE.Vector3();
     // Ground level for bullet-hole decals — near the player the terrain sits on
     // the flat y=0 envelope, so a descending round that crosses this plane
     // stamps a ground mark. Only descending shots trip it, so horizontal combat
@@ -10472,7 +10963,7 @@ const ForestSurvivalGame = () => {
           const weaponKeys = Object.keys(WEAPONS);
           const allWeaponsUnlocked = unlockedWeapons.length >= weaponKeys.length;
           const holdingTopTier = weaponKeys.indexOf(currentWeapon) >= weaponKeys.length - 1;
-          if (streakReward === 'random_weapon' && (allWeaponsUnlocked || holdingTopTier)) streakReward = 'health';
+          if (streakReward === 'random_weapon' && (isStory || allWeaponsUnlocked || holdingTopTier)) streakReward = 'health';
           if (streakReward && killStreak > lastStreakAwarded) {
             lastStreakAwarded = killStreak;
             const isHealthDrop = streakReward === 'health';
@@ -10498,8 +10989,20 @@ const ForestSurvivalGame = () => {
               if (gameSettingsManager.getSetting('killFeed')) {
                 addKillFeedEntry(`${killStreak} Streak · ${rewardLabel} Inbound`, 'powerup');
               }
-              showPowerMessage(`AIRDROP INBOUND · ${rewardLabel}`, 2400);
+              pushTopBanner({
+                id: `airdrop-${killStreak}-${now}`,
+                eyebrow: `${killStreak} killstreak`,
+                title: 'Supply drop inbound',
+                subtitle: `${rewardLabel} — follow the red smoke`,
+                accent: '#ff9a52',
+                ms: 2800,
+              });
             }
+          }
+          // ── MORTAR BARRAGE (CoD-style streak reward, solo) ────────────
+          if (!isMultiplayer && (killStreak === 17 || killStreak === 37) && killStreak > lastMortarStreak) {
+            lastMortarStreak = killStreak;
+            callMortarBarrage(killStreak);
           }
           // Rising combo chime at each 5x milestone — pitch climbs with the
           // combo so a hot streak audibly escalates. Independent of the kill
@@ -10634,7 +11137,7 @@ const ForestSurvivalGame = () => {
      * The banner + Mystery Box then wait for the last deaths to play out.
      */
     function maybeBeginWaveClear(): void {
-      if (isTutorialMode || isGameOver || playerEliminated || isMpGuest || waveTransitioning) return;
+      if (isTutorialMode || isStory || isDeathmatch || isGameOver || playerEliminated || isMpGuest || waveTransitioning) return;
       if (waveEnemiesRemaining > 0 || livingEnemyCount() > 0) return;
       waveTransitioning = true;
       waveClearElapsed = 0;
@@ -10869,6 +11372,10 @@ const ForestSurvivalGame = () => {
     // are its feedback. Death, spectate and MP bookkeeping stay identical.
     const takeEnemyDamage = (incoming: number, enemyLabel: string, enemyPos: THREE.Vector3 | null, isRadiation = false) => {
       if ((phantomActive && !isRadiation) || invincibleActive || isTutorialMode || playerEliminated) return;
+      // Story: nobody is hurt during a cutscene or a decision, and the Mule's
+      // body soaks half of what reaches the driver.
+      if (storyCinematic || storyFrozen) return;
+      if (storyInJeep && !isRadiation) incoming *= 0.5;
       if (import.meta.env.DEV && devTest.god) return;
       // Second Wind grace window — briefly immune after cheating death so the
       // player isn't instantly re-killed by the same swarm. Radiation ignores it.
@@ -11028,7 +11535,12 @@ const ForestSurvivalGame = () => {
         if (isMultiplayer && multiplayerManager) {
           multiplayerManager.updatePlayerHealth(0);
           const victim = multiplayerManager.getLocalPlayer();
-          multiplayerManager.broadcastKill(enemyLabel, victim.id, victim.name, victim.color, enemyLabel);
+          if (isDeathmatch && pvpLastAttacker && performance.now() - pvpLastAttackAt < 6000) {
+            multiplayerManager.broadcastPvpDeath(pvpLastAttacker, enemyLabel);
+          } else {
+            multiplayerManager.broadcastKill(enemyLabel, victim.id, victim.name, victim.color, enemyLabel);
+          }
+          pvpStreak = 0;
         }
         beginPlayerDeath(enemyPos);
         updateGameState();
@@ -11066,7 +11578,12 @@ const ForestSurvivalGame = () => {
       // Commit the game-over / spectate state BEFORE the pointer-lock release.
       // `document.exitPointerLock` is undefined on iOS Safari, so calling it
       // unguarded throws — which used to leave `isGameOver` false.
-      if (isMultiplayer && multiplayerManager) {
+      if (isDeathmatch && multiplayerManager) {
+        if (pvpRespawnTimer !== null) window.clearTimeout(pvpRespawnTimer);
+        pvpRespawnTimer = window.setTimeout(() => { pvpRespawnTimer = null; respawnLocalPlayer(); }, 2600);
+        updateGameState();
+        return;
+      } else if (isMultiplayer && multiplayerManager) {
         setIsSpectating(true);
         updateGameState();
       } else {
@@ -11079,6 +11596,11 @@ const ForestSurvivalGame = () => {
     };
     function beginPlayerDeath(killerPos: THREE.Vector3 | null) {
       if (deathCam) return;
+      if (isStory) {
+        storyDirector?.onPlayerDown();
+        storyExitJeep?.();
+        storyEventsRef.current?.fall();
+      }
       deathGunDropped = false;
       mouseDown = false;
       isAiming = false;
@@ -11218,6 +11740,114 @@ const ForestSurvivalGame = () => {
         if (t > 0.5) gunModel.group.visible = false;
       }
       if (t >= DEATH_CAM_S) commitPlayerDeath();
+    };
+
+    const _pvpFrom = new THREE.Vector3();
+    /** Deathmatch: we eliminated another player. */
+    const creditPvpKill = (victimName: string) => {
+      score += 100;
+      enemiesKilled++;
+      pvpStreak++;
+      triggerKillFlash();
+      if (gameSettingsManager.getSetting('hitMarkers')) addHitMarker(false, true);
+      soundManager.play('cue_achievement', 0.35, false, 1.25);
+      if (mp) mp.incrementKills();
+      if (pvpStreak === 3 || pvpStreak === 5 || pvpStreak === 8 || pvpStreak % 10 === 0) {
+        pushTopBanner({
+          id: `streak-${pvpStreak}-${performance.now()}`,
+          eyebrow: 'Killstreak',
+          title: pvpStreak >= 8 ? 'Unstoppable' : pvpStreak >= 5 ? 'Rampage' : 'Triple threat',
+          subtitle: `${pvpStreak} eliminations without dying`,
+          accent: '#ff5a5f',
+          ms: 2600,
+        });
+      } else {
+        showPowerMessage(`Eliminated ${victimName}`, 1500);
+      }
+      updateGameState();
+    };
+    /**
+     * Deathmatch redeploy: back on your feet away from the other players, with
+     * the sidearm's magazine (scavenged reserves are kept) and a moment of
+     * spawn protection. One packet carries position + health + alive so the
+     * host's movement check sees a respawn, not a teleport.
+     */
+    const respawnLocalPlayer = () => {
+      if (!isDeathmatch || !mp || isGameOver) return;
+      let bestX = 0, bestZ = 0, bestScore = -1;
+      for (let k = 0; k < 12; k++) {
+        const a = Math.random() * Math.PI * 2, r = 30 + Math.random() * 60;
+        const x = Math.sin(a) * r, z = Math.cos(a) * r;
+        if (overlapsTerrain(x, z, 1.4)) continue;
+        let nearest = 1e9;
+        remotePlayerManager?.forEachTarget((_id, px, _fy, pz) => {
+          nearest = Math.min(nearest, Math.hypot(px - x, pz - z));
+        });
+        if (nearest > bestScore) { bestScore = nearest; bestX = x; bestZ = z; }
+      }
+      deathCam = null;
+      deathGunDropped = false;
+      playerEliminated = false;
+      health = playerMaxHealth;
+      velocityY = 0;
+      isJumping = false;
+      currentCameraHeight = standingHeight;
+      camera.position.set(bestX, standingHeight, bestZ);
+      euler.set(0, Math.atan2(-bestX, -bestZ), 0, 'YXZ');
+      gunModel.group.visible = true;
+      localPlayerShadow.setAlive(true);
+      const pistolMag = effectiveMaxAmmo('pistol');
+      if (currentWeapon === 'pistol') ammo = Math.max(ammo, pistolMag);
+      else magAmmo.pistol = Math.max(magAmmo.pistol ?? 0, pistolMag);
+      secondWindInvulnUntil = Date.now() + 2500;
+      pvpLastAttacker = '';
+      setIsSpectating(false);
+      mp.respawnLocalPlayer({ x: bestX, y: standingHeight, z: bestZ }, health);
+      showPowerMessage('Redeployed', 1200);
+      updateGameState();
+    };
+
+    let lastMortarStreak = 0;
+    const _mortarAt = new THREE.Vector3();
+    /**
+     * MORTAR BARRAGE — three shells walk onto the densest robot cluster that
+     * is at least 14 m from the player (never on your own position), a beat
+     * apart. Rocket-grade blasts (explodeRocket: damage, craters, ragdolls).
+     */
+    const callMortarBarrage = (streak: number) => {
+      let best: Enemy | null = null, bestN = 0;
+      for (const a of enemies) {
+        if (a.dead || a.hijacked) continue;
+        const pd = Math.hypot(a.mesh.position.x - camera.position.x, a.mesh.position.z - camera.position.z);
+        if (pd < 14 || pd > 80) continue;
+        let n = 0;
+        for (const b of enemies) {
+          if (b.dead || b.hijacked) continue;
+          if (Math.hypot(a.mesh.position.x - b.mesh.position.x, a.mesh.position.z - b.mesh.position.z) < 9) n++;
+        }
+        if (n > bestN) { bestN = n; best = a; }
+      }
+      if (!best) return;
+      const tx = best.mesh.position.x, tz = best.mesh.position.z;
+      pushTopBanner({
+        id: `mortar-${streak}-${performance.now()}`,
+        eyebrow: `${streak} killstreak`,
+        title: 'Mortar barrage',
+        subtitle: `Shells inbound on a ${bestN}-robot cluster`,
+        accent: '#ff5a5f',
+        ms: 2600,
+      });
+      soundManager.play('powerUp', 0.6, false, 0.7);
+      for (let k = 0; k < 3; k++) {
+        window.setTimeout(() => {
+          if (isGameOver || playerEliminated) return;
+          const a = Math.random() * Math.PI * 2, r = k === 0 ? 0 : 2.5 + Math.random() * 3.5;
+          const x = tx + Math.sin(a) * r, z = tz + Math.cos(a) * r;
+          // Never inside the player's own blast radius.
+          if (Math.hypot(x - camera.position.x, z - camera.position.z) < 11) return;
+          explodeRocket(_mortarAt.set(x, visualGroundY(x, z) + 0.4, z).clone(), 170);
+        }, 900 + k * 460);
+      }
     };
 
     // Award a kill to the LOCAL player (used when the host tells us our hit
@@ -11439,6 +12069,26 @@ const ForestSurvivalGame = () => {
       remotePlayerUnsubs.push(mp.onMessage('enemy_kill_credit', (raw) => {
         const m = raw as { netId: number; killerId: string; scoreValue: number; isCritical: boolean };
         if (m.killerId === mp.getLocalPlayer().id) creditLocalKill(m.scoreValue, m.isCritical);
+      }));
+
+      // DEATHMATCH: another player's round struck US — apply it here (our
+      // client owns our health) and remember who, for the death credit.
+      remotePlayerUnsubs.push(mp.onMessage('player_shot', (raw) => {
+        const m = raw as { shooterId: string; targetId: string; damage: number };
+        const me = mp.getLocalPlayer().id;
+        if (!isDeathmatch || m.targetId !== me || m.shooterId === me || playerEliminated) return;
+        const shooter = mp.getRemotePlayers().get(m.shooterId);
+        pvpLastAttacker = m.shooterId;
+        pvpLastAttackAt = performance.now();
+        _pvpFrom.set(shooter?.position.x ?? camera.position.x, camera.position.y, shooter?.position.z ?? camera.position.z);
+        takeEnemyDamage(Math.min(PVP_MAX_HIT, Math.max(0, m.damage)), shooter?.name ?? 'Player', shooter ? _pvpFrom : null);
+      }));
+      // DEATHMATCH: a victim credited US with the kill.
+      remotePlayerUnsubs.push(mp.onMessage('player_killed', (raw) => {
+        const m = raw as { victimId: string; victimName: string; creditId?: string };
+        const me = mp.getLocalPlayer().id;
+        if (!isDeathmatch || m.creditId !== me || m.victimId === me) return;
+        creditPvpKill(m.victimName);
       }));
 
       // Guest: a shared enemy struck us — the host is the authority on that.
@@ -11820,6 +12470,7 @@ const ForestSurvivalGame = () => {
 
     /** A hostile robot's blow landing on a hijacked ally. */
     const allyTakeDamage = (ally: Enemy, dmg: number, from: THREE.Vector3) => {
+      if (ally.storyMate !== undefined) { if (!ally.dead) storySquadHurt?.(ally, dmg, from); return; }
       if (ally.dead || !ally.hijacked) return;
       dmg *= ALLY_DAMAGE_TAKEN;
       ally.health -= dmg;
@@ -11866,6 +12517,7 @@ const ForestSurvivalGame = () => {
       e.staggerUntil = nowMs + 650;
       e.hacked = true;
       e.hijacked = true;
+      storyHijacks++;
       e.hackTimeLeft = HACK_DURATION;
       e.hackDuration = HACK_DURATION;
       e.hackNextSparkAt = 0;
@@ -11962,6 +12614,11 @@ const ForestSurvivalGame = () => {
         e.damageFlashTime = 0.4;
         if (e.health <= 0) handleEnemyKilled(e, false);
       }
+      // The overcharged power cell going up is a real explosion: any TNT drum
+      // inside the EMP's reach cooks off with it (via the chain pump, so the
+      // drums ripple and their blasts hit the robots — and you — around them).
+      // Irradiated cores stay exempt: incidental triggers never set off a nuke.
+      detonateBarrelsNear(epos.x, epos.z, HACK_BLAST_RADIUS * 0.85);
       // The hacked unit burns out — counts as a player kill (clears its visuals).
       handleEnemyKilled(enemy, false);
     };
@@ -12170,10 +12827,19 @@ const ForestSurvivalGame = () => {
     // stack even on a cluster of dozens of barrels.
     const processBarrelChain = () => {
       if (pendingBarrelDetonations.length === 0) return;
-      // Take a snapshot — anything detonated here that chains AGAIN will
-      // be queued for the NEXT frame.
+      // Sympathetic detonation isn't instant: each queued drum gets a short
+      // fuse the first time the pump sees it (70-190 ms), so a cluster ripples
+      // outward — boom… boom-boom — instead of vanishing on one frame. Drums
+      // whose fuse is still burning stay queued; anything detonated here that
+      // chains AGAIN is queued (with its own fuse) for a later frame.
+      const nowMs = performance.now();
       const queue = pendingBarrelDetonations.splice(0, pendingBarrelDetonations.length);
-      for (const b of queue) detonateBarrel(b);
+      for (const b of queue) {
+        if (b.detonated) continue;
+        if (b.chainAt === undefined) b.chainAt = nowMs + 70 + Math.random() * 120;
+        if (nowMs >= b.chainAt) detonateBarrel(b);
+        else pendingBarrelDetonations.push(b);
+      }
     };
 
     // ── BARRELS ARE SOLID (player collision) ─────────────────────────────
@@ -12761,9 +13427,19 @@ const ForestSurvivalGame = () => {
       return best;
     };
 
+    /** Deathmatch: splash damage on the other players near a local blast. */
+    const pvpBlast = (pos: THREE.Vector3, R: number, damage: number) => {
+      if (!isDeathmatch || !mp || !remotePlayerManager) return;
+      remotePlayerManager.forEachTarget((id, x, feetY, z) => {
+        const d = Math.hypot(x - pos.x, feetY + 2.4 - pos.y, z - pos.z);
+        if (d > R) return;
+        mp.sendPlayerShot(id, Math.round(damage * PVP_DAMAGE_SCALE * (1 - (d / R) * 0.7)));
+      });
+    };
     const explodeRocket = (pos: THREE.Vector3, baseDamage: number) => {
       const RADIUS = 9;
       spawnExplosionFX(pos, RADIUS, true);
+      pvpBlast(pos, RADIUS, baseDamage);
       // The launcher does 150 damage and, until now, made no sound whatsoever.
       soundManager.playAt('explosion', pos.x, pos.y, pos.z, 1.0, 0.95 + Math.random() * 0.1);
       for (let j = enemies.length - 1; j >= 0; j--) {
@@ -13098,6 +13774,7 @@ const ForestSurvivalGame = () => {
       createParticles(pos, 0x4e4130, 26); // kicked-up earth
       blastShake(pos, R);
       if (!g.local) return; // a remote throw: its owner's client applies the damage
+      pvpBlast(pos, R, damage);
       for (let j = enemies.length - 1; j >= 0; j--) {
         const e = enemies[j];
         if (e.dead || e.hijacked) continue;
@@ -13474,6 +14151,7 @@ const ForestSurvivalGame = () => {
           gpuProfiler.reset();
         },
         gpuReport: () => gpuProfiler.report(),
+        props: (cull?: boolean) => { if (cull !== undefined) terrainInstancer.cullingEnabled = cull; terrainInstancer.cull(camera, true); return { ...terrainInstancer.stats }; },
         leaves: () => leafSystem?.stats() ?? null,
         weather: (state: string, snap = true) => weatherSystem.forceState(state, snap),
         avatar: (on = true, dist = 9, yaw = 0) => localPlayerShadow.setDebugPreview(on, dist, yaw),
@@ -13887,8 +14565,16 @@ const ForestSurvivalGame = () => {
         soundManager.setSlowMo(Math.max(eased, deathMuffle, (1 - clearScale) * 0.55));
       }
 
-      // transient + critical + death + final-kill slow-mo
-      const delta = rawDelta * timeScale * healthTimeScale * (isMultiplayer ? 1 : deathTimeScale) * waveClearTimeScale();
+      // GTA-style: the world eases into slow motion while the combat wheel is
+      // open — solo only (a shared world can't slow down for one player).
+      {
+        const wheelTarget = (wheelOpen || touchWheelOpen) && !isMultiplayer && !paused ? WHEEL_SLOWMO : 1;
+        wheelTimeScale += (wheelTarget - wheelTimeScale) * Math.min(1, rawDelta * (wheelTarget < wheelTimeScale ? 16 : 9));
+        if (Math.abs(wheelTimeScale - 1) < 0.002) wheelTimeScale = 1;
+      }
+
+      // transient + critical + death + final-kill + combat-wheel slow-mo
+      const delta = rawDelta * timeScale * healthTimeScale * (isMultiplayer ? 1 : deathTimeScale) * waveClearTimeScale() * wheelTimeScale * storyTimeScale;
 
       // ── FRAME-RATE NORMALISER (60 FPS reference) ─────────────────────────
       // Player locomotion + the jump/gravity integrator are written as PER-FRAME
@@ -14425,7 +15111,7 @@ const ForestSurvivalGame = () => {
           + `|${playerSignalJammed ? 1 : 0}`
           + `|${selectedGrenade}|${THROWABLE_KINDS.map((k) => grenadeCount[k]).join(',')}`
           + `|${handLock ?? ''}|${throwQueued ? 1 : 0}|${throwDenyNonce}`
-          + `|${kbNow.dash}|${kbNow.usePower}|${kbNow.grenade}|${kbNow.cycleGrenade}|${kbNow.prevThrowable}`;
+          + `|${kbNow.dash}|${kbNow.usePower}|${kbNow.grenade}|${kbNow.weaponWheel}|${kbNow.cycleThrowable}`;
         if (sig !== lastAbilityHudSig) {
           lastAbilityHudSig = sig;
         setAbilityHud([
@@ -14459,7 +15145,7 @@ const ForestSurvivalGame = () => {
             count: grenadeCount[selectedGrenade],
             counts: { ...grenadeCount },
             unlimited: unlimitedThrowables,
-            cycleKey: `${hudKeyLabel(kbNow.prevThrowable)}/${hudKeyLabel(kbNow.cycleGrenade)}`,
+            cycleKey: hudKeyLabel(kbNow.cycleThrowable),
             handLock,
             throwQueued,
             denyNonce: throwDenyNonce,
@@ -14968,7 +15654,7 @@ const ForestSurvivalGame = () => {
       // KEEPS RUNNING — remote-player updates and host enemy snapshots must
       // not stall — and `onKeyDown` blocks the local player's input instead.
       const perkFreezesSim = wavePerkActiveRef.current && !isMultiplayer;
-      if (isGameOver || paused || tutorialActiveRef.current || orientationBlockedRef.current || perkFreezesSim) {
+      if (isGameOver || paused || tutorialActiveRef.current || orientationBlockedRef.current || perkFreezesSim || storyFrozen) {
         // The scope picture is driven further down the loop, which this skips —
         // and its overlay unmounts while paused/over. Hand the weapon back so a
         // player who pauses mid-scope isn't left looking at an empty screen,
@@ -14996,7 +15682,7 @@ const ForestSurvivalGame = () => {
         const tSens = 0.0032 * sensitivityMultiplier;
         const ldx = touchControls.consumeLookX();
         const ldy = touchControls.consumeLookY();
-        const looked = ldx !== 0 || ldy !== 0;
+        const looked = (ldx !== 0 || ldy !== 0) && !storyCinematic && !storyFrozen;
         if (looked) {
           euler.y -= ldx * tSens;
           euler.x -= ldy * tSens;
@@ -15095,6 +15781,7 @@ const ForestSurvivalGame = () => {
         const liveSettings = gameSettingsManager.getSettings();
         if (typeof liveSettings.fov === 'number' && liveSettings.fov > 0) baseFOV = liveSettings.fov;
         screenShakeOn = liveSettings.screenShake;
+        cameraBobOn = liveSettings.cameraBob !== false;
       }
 
       // Aiming zoom — a consistent ~22° zoom relative to the chosen FOV
@@ -15145,10 +15832,20 @@ const ForestSurvivalGame = () => {
       }
       // Melee follow-through: the view leans into the swing and jars on contact.
       gunModel.getMeleeCamKick(_meleeKick);
+      let bodyPitch = 0;
+      let bodyRoll = 0;
+      if (cameraBobOn) {
+        // Camera forward = body yaw + π in MotionDynamics' convention; both
+        // outputs flip into view space (dip forward on a start, tilt into
+        // the strafe).
+        updateBodyDyn(camDyn, playerVelocity.x, playerVelocity.z, euler.y + Math.PI, rawDelta, CAMERA_DYN);
+        bodyPitch = -camDyn.pitch;
+        bodyRoll = -camDyn.roll + walkSwayRoll;
+      }
       _recoilEuler.set(
-        Math.max(-PI_2, Math.min(PI_2, euler.x + recoilPitch + abilityKickPitch + wiringPitch + shakePitch + _meleeKick.pitch + hurtKick.p)),
+        Math.max(-PI_2, Math.min(PI_2, euler.x + recoilPitch + abilityKickPitch + wiringPitch + shakePitch + _meleeKick.pitch + hurtKick.p + bodyPitch)),
         euler.y + recoilYaw + shakeYaw + _meleeKick.yaw + hurtKick.y,
-        abilityKickRoll + shakeRoll + _meleeKick.roll + hurtKick.r,
+        abilityKickRoll + shakeRoll + _meleeKick.roll + hurtKick.r + bodyRoll,
         'YXZ',
       );
       camera.quaternion.setFromEuler(_recoilEuler);
@@ -15670,11 +16367,14 @@ const ForestSurvivalGame = () => {
       // Recomputed here and reused by the footstep rustle. No-op off foliage.
       bushSlowMul = bushWadeAt(camera.position.x, camera.position.z);
 
+      // ── STORY — the Mule, the squad, the director (and the driver's seat) ──
+      if (storyUpdate) storyUpdate(delta, rawDelta);
+
       // ── HAZARD POOLS ───────────────────────────────────────────────────
       // Lava burns, sludge corrodes, ice is slick. Until now all three were
       // painted decoration, which is a large part of why the eight maps only
       // differed by colour grade — the terrain never had a rule attached.
-      playerHazard = hazardAt(camera.position.x, camera.position.z);
+      playerHazard = storyInJeep ? null : hazardAt(camera.position.x, camera.position.z);
       if (playerHazard) {
         const rule = HAZARD_RULES[playerHazard.kind];
         // runCtx.nowMs is the frame's single cached Date.now() (set in the
@@ -16110,7 +16810,11 @@ const ForestSurvivalGame = () => {
         // ground level while strolling across a climbable rock platform.
         const targetY = floorY + Math.sin(headBobTime) * bobAmount;
         camera.position.y = THREE.MathUtils.lerp(camera.position.y, targetY, rawDelta * 15);
+        // Hip sway: one side-to-side roll per stride (half the bob rate).
+        const swayAmp = (isRunning ? 0.0065 : 0.004) * (isCrouching ? 0.6 : 1);
+        walkSwayRoll += (Math.sin(headBobTime * 0.5) * swayAmp - walkSwayRoll) * Math.min(1, rawDelta * 12);
       } else {
+        walkSwayRoll *= Math.max(0, 1 - rawDelta * 6);
         // Smoothly settle to the support height (ground or rock top) when idle.
         camera.position.y = THREE.MathUtils.lerp(camera.position.y, floorY, rawDelta * 10);
       }
@@ -16173,6 +16877,41 @@ const ForestSurvivalGame = () => {
         }
       } else {
         footstepAccum = 0;
+      }
+
+      // DEATHMATCH SUPPLY — every gun starts empty and there are no robots to
+      // drop ammo, so a box for one of your guns lands nearby every ~15 s.
+      if (isDeathmatch && !playerEliminated) {
+        pvpSupplyIn -= rawDelta;
+        if (pvpSupplyIn <= 0) {
+          pvpSupplyIn = 12 + Math.random() * 8;
+          const cands = unlockedWeapons.filter(isGunKey).filter((w) => (reserveAmmo[w] ?? 0) < reserveCapOf(w));
+          if (cands.length > 0) {
+            const w = cands[Math.floor(Math.random() * cands.length)];
+            const a = Math.random() * Math.PI * 2, d = 12 + Math.random() * 18;
+            const spot = findPickupSpot(camera.position.x + Math.sin(a) * d, camera.position.z + Math.cos(a) * d, 0.5, 3);
+            spawnAmmoPickup(spot.x, spot.z, w, Math.round(AMMO[w].dropRounds * (1 + Math.random() * 0.5)), 6);
+          }
+        }
+      }
+      // The match clock: when a time limit runs out, the host ends the match
+      // (most eliminations wins) — in every mode.
+      if (isMpHost && mp && !matchClockEnded) {
+        const rem = mp.getRemainingTime();
+        if (rem !== null && rem <= 0) { matchClockEnded = true; mp.endMatch(); }
+      }
+
+      // SCAVENGER SITES — stock a site's crates the first time the player
+      // comes within reach of it (once per site per run; a site you walk back
+      // to stays emptied). A handful of loaded sites at most, so per-frame.
+      if (worldSites.size > 0 && !playerEliminated) {
+        for (const site of worldSites.values()) {
+          if (lootedSites.has(site.key)) continue;
+          const sdx = site.x - camera.position.x, sdz = site.z - camera.position.z;
+          if (sdx * sdx + sdz * sdz > 45 * 45) continue;
+          lootedSites.add(site.key);
+          stockScavengerSite(site);
+        }
       }
 
       // Infinite world — stream chunks when the player crosses a chunk
@@ -16955,6 +17694,13 @@ const ForestSurvivalGame = () => {
         _bulletPrev.copy(bullet.mesh.position);
         bullet.mesh.position.addScaledVector(bullet.velocity, bulletDt);
         bullet.life -= bulletDt;
+        if (bullet.visOff && bullet.visT !== undefined && bullet.visT > 0) {
+          bullet.visT = Math.max(0, bullet.visT - rawDelta);
+          const vf = bullet.visT / MUZZLE_CONVERGE_S;
+          const vk = vf * vf; // eases in fast off the muzzle, settles onto the line
+          const ch = bullet.mesh.children;
+          for (let c = 0; c < ch.length; c++) ch[c].position.copy(bullet.visOff).multiplyScalar(vk);
+        }
 
         // Rockets detonate on contact with the ground or any obstacle they
         // are at/below the height of (trees, walls), creating an AoE blast.
@@ -17010,6 +17756,8 @@ const ForestSurvivalGame = () => {
             if (sentinel.hp <= 0) {
               sentinel.destroyed = true;
               spawnExplosionFX(sentinel.mesh.position.clone());
+              // The turret's magazine goes up with it — TNT beside it cooks off.
+              detonateBarrelsNear(sentinel.mesh.position.x, sentinel.mesh.position.z, 3.2);
               scene.remove(sentinel.mesh);
               // Reward — meaningful score bump + advance elimination mission.
               const sentinelReward = Math.round(150 * scoreDiffMult * runModifierScoreMult);
@@ -17138,6 +17886,45 @@ const ForestSurvivalGame = () => {
             tGround = (prevY - GROUND_DECAL_Y) / (prevY - endY);
             groundHitX = _bulletPrev.x + (bullet.mesh.position.x - _bulletPrev.x) * tGround;
             groundHitZ = _bulletPrev.z + (bullet.mesh.position.z - _bulletPrev.z) * tGround;
+          }
+        }
+
+        // ── PvP: this round vs the other players (deathmatch) ─────────────
+        // Swept against the interpolated avatars; cover (tTerrain) blocks it.
+        if (isDeathmatch && mp && remotePlayerManager && !bullet.isRocket) {
+          pvpHitId = '';
+          pvpHitT = Math.min(1, tTerrain);
+          const psx = bullet.mesh.position.x - _bulletPrev.x;
+          const psy = bullet.mesh.position.y - _bulletPrev.y;
+          const psz = bullet.mesh.position.z - _bulletPrev.z;
+          const plen2 = psx * psx + psz * psz;
+          remotePlayerManager.forEachTarget((id, ax, feetY, az, crouched) => {
+            let tt = plen2 > 1e-8 ? ((ax - _bulletPrev.x) * psx + (az - _bulletPrev.z) * psz) / plen2 : 0;
+            tt = tt < 0 ? 0 : tt > 1 ? 1 : tt;
+            if (tt >= pvpHitT) return;
+            const hx = _bulletPrev.x + psx * tt, hz = _bulletPrev.z + psz * tt;
+            const ddx = hx - ax, ddz = hz - az;
+            if (ddx * ddx + ddz * ddz > PVP_BODY_R * PVP_BODY_R) return;
+            const hy = _bulletPrev.y + psy * tt;
+            const top = feetY + (crouched ? crouchHeight : standingHeight) + 0.35;
+            if (hy < feetY || hy > top) return;
+            pvpHitId = id;
+            pvpHitT = tt;
+            pvpHitHead = hy > top - 1.15;
+            pvpHitPoint.set(hx, hy, hz);
+          });
+          if (pvpHitId) {
+            const dmg = Math.round(bullet.damage * PVP_DAMAGE_SCALE * (pvpHitHead ? PVP_HEADSHOT : 1));
+            mp.sendPlayerShot(pvpHitId, dmg);
+            const victim = mp.getRemotePlayers().get(pvpHitId);
+            const lethal = !!victim && victim.health - dmg <= 0;
+            if (gameSettingsManager.getSetting('hitMarkers')) addHitMarker(pvpHitHead, lethal);
+            soundManager.play('hit', 0.55, false, pvpHitHead ? 1.3 : 1);
+            createParticles(pvpHitPoint, 0x7a0c0c, pvpHitHead ? 14 : 8);
+            if (pvpHitHead) triggerHeadshotFlash();
+            retireBulletMesh(bullet);
+            bullets.splice(i, 1);
+            continue;
           }
         }
 
@@ -17481,6 +18268,7 @@ const ForestSurvivalGame = () => {
               const splashDmg = damage * 0.4;
               const SPLASH_R = 3.5;
               spawnExplosionFX(splashOrigin, SPLASH_R);
+              detonateBarrelsNear(splashOrigin.x, splashOrigin.z, SPLASH_R * 0.6);
               for (let s = 0; s < enemies.length; s++) {
                 const e = enemies[s];
                 if (e === enemy || e.dead || e.hijacked) continue;
@@ -17523,40 +18311,70 @@ const ForestSurvivalGame = () => {
           } else {
             _tempVec3.set(terrainHitX, terrainHitY, terrainHitZ);
           }
-          createParticles(_tempVec3, 0x9a8a72, 5);
-          if (impactFeedbackOn) {
-            impactBursts.push(new ImpactBurst(scene, _tempVec3.clone(), 0xcbb890, 0.6));
-          }
-          // ── HYPER-REAL BULLET MARK ──
-          // Punch a surface-tinted, weapon-shaped bullet hole at the exact
-          // contact point. The ground gets an upward-facing mark; a prop gets
-          // one facing radially outward (back toward the shooter) with a slight
-          // upward tilt so it reads correctly on vertical trunks/walls. Marks
-          // are pooled + capped + auto-disposed (lifetime + distance cull).
-          // Material-matched, POSITIONAL impact audio. The decal system already
-          // classifies the surface here, so the sound comes for free — rounds
-          // used to land on the world in total silence (one generic 'hit' blip,
-          // unpanned), which is why missing felt like nothing happened.
-          let impactSound = 'impact_dirt';
+          // ── REALISTIC WORLD IMPACT ──
+          // The prop's SURFACE (tagged by BiomeSystem) decides everything: the
+          // debris that flies (bark splinters / stone chips + sparks / steel
+          // sparks / a dust spray off the soil), the sound, and the tint of the
+          // weapon-specific bullet hole. A round that strikes at a GLANCING
+          // angle doesn't punch in: it skips — a furrow decal rolled along its
+          // path, a spark streak off hard surfaces and a ricochet whine.
+          const wKey = bullet.weaponKey ?? currentWeapon;
+          let surf: 'ground' | 'wood' | 'stone' | 'metal' | 'soft' = 'ground';
+          let decalSurface: 'ground' | 'cover' | 'rock' | 'wood' | 'metal' = 'ground';
           if (hitGround) {
             _decalNormal.set(0, 1, 0);
-            bulletDecals.addDecal(_tempVec3, _decalNormal, currentWeapon, 'ground');
-            // The round's impact pops the leaves lying round it.
-            leafSystem?.blast(_tempVec3.x, _tempVec3.y, _tempVec3.z, 1.6, 0.32);
           } else if (terrainHitObj) {
             _decalNormal.set(terrainHitX - terrainHitObj.x, 0, terrainHitZ - terrainHitObj.z);
             if (_decalNormal.lengthSq() < 1e-6) _decalNormal.copy(bullet.velocity).multiplyScalar(-1);
             _decalNormal.y = 0.18; // slight upward tilt so the crater lip catches light on trunks
-            // 'tree'/'cactus' = the map's TALL structural cover (bark, concrete
-            // wall, stone pillar…); everything else collidable = rock/debris.
-            const isCover = terrainHitObj.type === 'tree' || terrainHitObj.type === 'cactus';
-            bulletDecals.addDecal(_tempVec3, _decalNormal, currentWeapon, isCover ? 'cover' : 'rock');
-            impactSound = isCover ? 'impact_wood' : 'impact_stone';
+            // Untagged props fall back to the old split: tall cover = wood.
+            const isTall = terrainHitObj.type === 'tree' || terrainHitObj.type === 'cactus';
+            surf = terrainHitObj.surface ?? (isTall ? 'wood' : 'stone');
+            decalSurface = surf === 'wood' ? 'wood'
+              : surf === 'metal' ? 'metal'
+              : isTall ? 'cover' : 'rock';
           }
+          _wImpactDir.copy(bullet.velocity).normalize();
+          _impactN.copy(_decalNormal).normalize();
+          const cosI = -_wImpactDir.dot(_impactN);
+          const grazing = wKey !== 'shotgun' && wKey !== 'launcher' && cosI > 0 && cosI < (hitGround ? 0.2 : 0.3);
+          bulletDecals.addDecal(_tempVec3, _decalNormal, wKey, decalSurface, grazing ? _wImpactDir : undefined);
+
+          // Debris. Dust always takes the surface colour (puffs, never glow).
+          const heavy = wKey === 'sniper' || wKey === 'minigun';
+          emitDustPuffs(_tempVec3, bulletDecals.tint(decalSurface), heavy ? 10 : 5);
+          if (surf === 'stone') createParticles(_tempVec3, 0xffc27a, heavy ? 6 : 3);       // chip sparks
+          else if (surf === 'metal') createParticles(_tempVec3, 0xffd9a0, heavy ? 10 : 6); // steel sparks
+          else if (surf === 'wood') createParticles(_tempVec3, 0xc9a57a, heavy ? 5 : 3);   // pale splinters
+          if (impactFeedbackOn) {
+            const flashCol = surf === 'metal' || surf === 'stone' ? 0xffe2b0 : 0xcbb890;
+            impactBursts.push(new ImpactBurst(scene, _tempVec3.clone(), flashCol, heavy ? 0.85 : 0.6));
+          }
+          if (hitGround) {
+            // The round's impact pops the leaves lying round it.
+            leafSystem?.blast(_tempVec3.x, _tempVec3.y, _tempVec3.z, 1.6, 0.32);
+          }
+          // Ricochet: the round deflects off the surface (mirror about the
+          // normal) — a spark streak along the new path off hard surfaces, and
+          // the whine (not on every skip, or a firefight turns into a pinball).
+          if (grazing) {
+            _ricoDir.copy(_wImpactDir).addScaledVector(_impactN, 2 * cosI);
+            if (surf === 'stone' || surf === 'metal') {
+              robotSparks.push(new RobotHitSparks(scene, _tempVec3.clone(), _ricoDir, heavy ? 8 : 5));
+            }
+            if (surf !== 'wood' && surf !== 'soft' && Math.random() < 0.55) {
+              soundManager.playAt('impact_ricochet', _tempVec3.x, _tempVec3.y, _tempVec3.z,
+                0.42, 0.85 + Math.random() * 0.35, { refDistance: 6, maxDistance: 70 });
+            }
+          }
+          const impactSound = surf === 'wood' ? 'impact_wood'
+            : surf === 'metal' ? 'impact_metal'
+            : surf === 'stone' ? 'impact_stone'
+            : 'impact_dirt';
           soundManager.playAt(
             impactSound, _tempVec3.x, _tempVec3.y, _tempVec3.z,
             0.5, 0.92 + Math.random() * 0.16,
-                );
+          );
           retireBulletMesh(bullet);
           bullets.splice(i, 1);
         }
@@ -17674,6 +18492,10 @@ const ForestSurvivalGame = () => {
       liveAllies.length = 0;
       allyAggroCount.clear();
       for (let k = 0; k < enemies.length; k++) if (!enemies[k].dead && enemies[k].hijacked) liveAllies.push(enemies[k]);
+      if (storySquadProxies) {
+        const sq = storySquadProxies();
+        for (let k = 0; k < sq.length; k++) if (!sq[k].dead) liveAllies.push(sq[k]);
+      }
       camera.getWorldDirection(_allyEscort);
       const escortFx = _allyEscort.x, escortFz = _allyEscort.z;
       const escortLen = Math.hypot(escortFx, escortFz) || 1;
@@ -18030,6 +18852,13 @@ const ForestSurvivalGame = () => {
             enemy.mesh.rotation.y = enemy.netYaw ?? enemy.mesh.rotation.y;
           }
           const movedLen = Math.hypot(enemy.mesh.position.x - px, enemy.mesh.position.z - pz);
+          // Same momentum lean as the host's robots, from the mirrored travel.
+          if (!enemy.dyn) enemy.dyn = newBodyDyn();
+          {
+            const invDt = 1 / Math.max(1e-4, delta);
+            if (movedLen * invDt > 40 * ENEMY_SCALE[enemy.type]) resetBodyDyn(enemy.dyn);
+            else updateBodyDyn(enemy.dyn, (enemy.mesh.position.x - px) * invDt, (enemy.mesh.position.z - pz) * invDt, enemy.mesh.rotation.y, delta, ROBOT_DYN);
+          }
 
           // Stride/arm swing scaled by how far it actually moved this frame.
           enemy.walkTime += movedLen * 2.8 + delta * 0.6;
@@ -18038,9 +18867,12 @@ const ForestSurvivalGame = () => {
           let bob: number;
           if (movedLen > 0.002) {
             const run = THREE.MathUtils.clamp((movedLen / Math.max(1e-4, delta) / mBase - 3) / 7, 0, 1);
-            bob = driveRobotGait(enemy, enemy.walkTime, run, Math.min(1, delta * 14));
+            if (enemy.gaitAmp === undefined) enemy.gaitAmp = 0.9 + Math.random() * 0.22;
+            bob = driveRobotGait(enemy, enemy.walkTime, run, Math.min(1, delta * 14), false, enemy.gaitAmp);
+            driveGaitSway(enemy.dyn, enemy.walkTime, gaitSwayFor(enemy) * (0.65 + 0.35 * run), 0.05 * run, delta);
           } else {
             bob = driveRobotIdle(enemy, enemy.walkTime * 0.5, Math.min(1, delta * 6));
+            driveGaitSway(enemy.dyn, 0, 0, 0, delta);
           }
           enemy.mesh.position.y = groundY + bob * mBase;
 
@@ -18051,11 +18883,13 @@ const ForestSurvivalGame = () => {
             enemy.damageFlashTime -= delta;
             const r = Math.max(0, Math.min(1, enemy.damageFlashTime / 0.3));
             const e2 = 1 - r;
-            enemy.mesh.rotation.x = -Math.cos(e2 * 8) * r * 0.3;
+            enemy.mesh.rotation.x = -Math.cos(e2 * 8) * r * 0.3 + leanPitch(enemy.dyn);
+            enemy.mesh.rotation.z = leanRoll(enemy.dyn);
             const sq = r * r;
             enemy.mesh.scale.set(baseScale * (1 + sq * 0.035), baseScale * (1 - sq * 0.06), baseScale * (1 + sq * 0.035));
           } else {
-            if (enemy.mesh.rotation.x !== 0) enemy.mesh.rotation.x = 0;
+            enemy.mesh.rotation.x = leanPitch(enemy.dyn);
+            enemy.mesh.rotation.z = leanRoll(enemy.dyn);
             if (enemy.torso && enemy.torso.scale.x !== 1) enemy.torso.scale.setScalar(1);
             enemy.mesh.scale.setScalar(baseScale);
           }
@@ -18213,14 +19047,17 @@ const ForestSurvivalGame = () => {
           } else {
             // Unprovoked: only when the ally is clearly the nearer target, and
             // never more than ALLY_AGGRO_CAP of them piling onto one ally.
-            let bestA = ALLY_AGGRO_RADIUS * ALLY_AGGRO_RADIUS;
+            let bestA = Infinity;
             for (let a = 0; a < liveAllies.length; a++) {
               const al = liveAllies[a];
-              if ((allyAggroCount.get(al) ?? 0) >= ALLY_AGGRO_CAP) continue;
+              const mate = al.storyMate !== undefined;
+              if ((allyAggroCount.get(al) ?? 0) >= (mate ? STORY_MATE_AGGRO_CAP : ALLY_AGGRO_CAP)) continue;
               const d2 = al.mesh.position.distanceToSquared(enemy.mesh.position);
-              if (d2 < bestA) { bestA = d2; allyTarget = al; }
+              const rad = mate ? STORY_MATE_AGGRO_RADIUS : ALLY_AGGRO_RADIUS;
+              if (d2 < rad * rad && d2 < bestA) { bestA = d2; allyTarget = al; }
             }
-            if (allyTarget && bestA > enemy.mesh.position.distanceToSquared(focusPos) * 0.36) allyTarget = null;
+            // Only when clearly the nearer target (a squadmate only needs to be a bit nearer).
+            if (allyTarget && bestA > enemy.mesh.position.distanceToSquared(focusPos) * (allyTarget.storyMate !== undefined ? 0.6 : 0.36)) allyTarget = null;
             if (allyTarget) allyAggroCount.set(allyTarget, (allyAggroCount.get(allyTarget) ?? 0) + 1);
           }
           if (allyTarget) {
@@ -18754,6 +19591,17 @@ const ForestSurvivalGame = () => {
             while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
             enemy.mesh.rotation.y += angleDiff * Math.min(1, delta * 9 * (TURN_RATE_MULT[enemy.type] ?? 1));
 
+            // Momentum (MotionDynamics): the chassis leans into a charge,
+            // rocks back when it brakes and banks into its turns. A teleport-
+            // sized step (unstuck nudge, blink) resets it instead of reading
+            // as a colossal acceleration.
+            if (!enemy.dyn) enemy.dyn = newBodyDyn();
+            {
+              const invDt = 1 / Math.max(1e-4, delta);
+              if (movedLen * invDt > 40 * baseScale) resetBodyDyn(enemy.dyn);
+              else updateBodyDyn(enemy.dyn, movedX * invDt, movedZ * invDt, enemy.mesh.rotation.y, delta, ROBOT_DYN);
+            }
+
             // Walk animation driven by how far the enemy ACTUALLY moved this
             // frame — the stride stays planted to the ground (no gliding) and
             // the legs stop when the enemy is blocked.
@@ -18781,9 +19629,16 @@ const ForestSurvivalGame = () => {
             if (movedLen > Math.max(0.0005, step * 0.3)) {
               const speedU = movedLen / Math.max(1e-4, delta) / baseScale;
               const run = THREE.MathUtils.clamp((speedU - 3) / 7, 0, 1);
-              bodyBob = driveRobotGait(enemy, walkPhase, run, gaitK, enemy.isDodging);
+              // Each robot has its own stride (a ±10% personality), and the
+              // chassis shifts its weight over each planted foot — heavy
+              // frames lumber side to side, light ones stay tight — and leans
+              // into a run.
+              if (enemy.gaitAmp === undefined) enemy.gaitAmp = 0.9 + Math.random() * 0.22;
+              bodyBob = driveRobotGait(enemy, walkPhase, run, gaitK, enemy.isDodging, enemy.gaitAmp);
+              if (enemy.dyn) driveGaitSway(enemy.dyn, walkPhase, gaitSwayFor(enemy) * (0.65 + 0.35 * run), 0.05 * run, delta);
             } else {
               bodyBob = driveRobotIdle(enemy, frameNowMs * 0.001 + (i * 1.7), Math.min(1, delta * 6));
+              if (enemy.dyn) driveGaitSway(enemy.dyn, 0, 0, 0, delta);
             }
             enemy.mesh.position.y = groundY + bodyBob * baseScale;
           } else {
@@ -18792,11 +19647,6 @@ const ForestSurvivalGame = () => {
             enemy.walkTime += delta * 2; // Slower idle animation
             const idlePhase = enemy.walkTime;
 
-            // Weight shifts leg to leg, arms hang and drift, the chassis
-            // breathes (RobotGait). Never a frozen mannequin.
-            const breathe = driveRobotIdle(enemy, idlePhase * 0.5 + i * 1.7, Math.min(1, delta * 6));
-            enemy.mesh.position.y = THREE.MathUtils.lerp(enemy.mesh.position.y, groundY + breathe * baseScale, 0.1);
-
             // Square up to the player while idle / attacking. The body used to
             // freeze facing wherever it last walked in (usually a sideways flank
             // approach), so a stopped or mid-attack enemy appeared to stare off
@@ -18804,13 +19654,34 @@ const ForestSurvivalGame = () => {
             // turns to face you whenever it isn't actively walking somewhere.
             const idleFaceX = focusPos.x - enemy.mesh.position.x;
             const idleFaceZ = focusPos.z - enemy.mesh.position.z;
+            let turnRate = 0;
             if (idleFaceX * idleFaceX + idleFaceZ * idleFaceZ > 1e-6) {
               const idleTargetAngle = Math.atan2(idleFaceX, idleFaceZ);
               let idleAngleDiff = idleTargetAngle - enemy.mesh.rotation.y;
               while (idleAngleDiff > Math.PI) idleAngleDiff -= Math.PI * 2;
               while (idleAngleDiff < -Math.PI) idleAngleDiff += Math.PI * 2;
-              enemy.mesh.rotation.y += idleAngleDiff * Math.min(1, delta * 7 * (TURN_RATE_MULT[enemy.type] ?? 1));
+              const turn = idleAngleDiff * Math.min(1, delta * 7 * (TURN_RATE_MULT[enemy.type] ?? 1));
+              enemy.mesh.rotation.y += turn;
+              turnRate = Math.abs(turn) / Math.max(1e-4, delta);
             }
+
+            // Weight shifts leg to leg, arms hang and drift, the chassis
+            // breathes (RobotGait). Never a frozen mannequin. A robot PIVOTING
+            // on the spot (> ~1 rad/s) steps its feet round in short shuffle
+            // strides instead of spinning on a planted stance.
+            let breathe: number;
+            if (turnRate > 1.0) {
+              enemy.turnStepPhase = (enemy.turnStepPhase ?? 0) + turnRate * delta * 7;
+              breathe = driveRobotGait(enemy, enemy.turnStepPhase, 0, Math.min(1, delta * 12), false, 0.42);
+            } else {
+              breathe = driveRobotIdle(enemy, idlePhase * 0.5 + i * 1.7, Math.min(1, delta * 6));
+            }
+            enemy.mesh.position.y = THREE.MathUtils.lerp(enemy.mesh.position.y, groundY + breathe * baseScale, 0.1);
+            // Standing: the lean springs back upright (one soft overshoot as
+            // the chassis settles after a stop).
+            if (!enemy.dyn) enemy.dyn = newBodyDyn();
+            updateBodyDyn(enemy.dyn, 0, 0, enemy.mesh.rotation.y, delta, ROBOT_DYN);
+            driveGaitSway(enemy.dyn, enemy.turnStepPhase ?? 0, turnRate > 1.0 ? gaitSwayFor(enemy) * 0.5 : 0, 0, delta);
           }
 
           // === HEAD TRACKING — look at player ===
@@ -19650,19 +20521,25 @@ const ForestSurvivalGame = () => {
           // the shot that rights itself as the robot regains its footing.
           const stg = Math.max(0, ((enemy.staggerUntil ?? 0) - Date.now()) / 640);
           const lurch = stg > 0 ? Math.sin(Math.min(1, stg) * Math.PI) * 0.55 : 0;
-          enemy.mesh.rotation.x = hitFwd * (wave * 0.3 + lurch);
-          enemy.mesh.rotation.z = -hitSide * (wave * 0.22 + lurch * 0.6);
+          enemy.mesh.rotation.x = hitFwd * (wave * 0.3 + lurch) + leanPitch(enemy.dyn);
+          enemy.mesh.rotation.z = -hitSide * (wave * 0.22 + lurch * 0.6) + leanRoll(enemy.dyn);
           if (enemy.head) enemy.head.rotation.z = -hitSide * (wave * 0.38 + lurch * 0.5);
           const sq = r * r;
           enemy.mesh.scale.set(baseScale * (1 + sq * 0.035), baseScale * (1 - sq * 0.06), baseScale * (1 + sq * 0.035));
           if (enemy.torso && enemy.torso.scale.x !== 1) enemy.torso.scale.setScalar(1);
-        } else if (enemy.mesh.rotation.x !== 0 || enemy.mesh.rotation.z !== 0 || enemy.mesh.scale.y !== baseScale) {
-          // Settle back to rest once the reaction is done.
-          enemy.mesh.rotation.x = 0;
-          enemy.mesh.rotation.z = 0;
-          enemy.mesh.scale.setScalar(baseScale);
-          if (enemy.head) enemy.head.rotation.z = 0;
-          if (enemy.torso && enemy.torso.scale.x !== 1) enemy.torso.scale.setScalar(1);
+        } else {
+          // No reaction running: the chassis carries only its momentum lean.
+          const lp = leanPitch(enemy.dyn);
+          const lr = leanRoll(enemy.dyn);
+          const settling = enemy.mesh.scale.y !== baseScale;
+          enemy.mesh.rotation.x = lp;
+          enemy.mesh.rotation.z = lr;
+          if (settling) {
+            // Settle back to rest once the reaction is done.
+            enemy.mesh.scale.setScalar(baseScale);
+            if (enemy.head) enemy.head.rotation.z = 0;
+            if (enemy.torso && enemy.torso.scale.x !== 1) enemy.torso.scale.setScalar(1);
+          }
         }
 
         // ── CLAWS — robot hands that do something ──
@@ -19709,13 +20586,13 @@ const ForestSurvivalGame = () => {
           const snap = sp > 0 ? Math.exp(-age * 5) * Math.cos(age * 13) : 0;
           enemy.hackSpasm = Math.max(0, sp - delta * 3.4);
           const tremor = (1 - Math.max(0, frac)) * 0.035;
-          enemy.mesh.rotation.z = sign * snap * 0.26 + (Math.random() - 0.5) * tremor;
+          enemy.mesh.rotation.z = sign * snap * 0.26 + (Math.random() - 0.5) * tremor + leanRoll(enemy.dyn);
           // The lurch: a sideways shove only while the snap is live.
           const shove = sign * snap * 0.05 * Math.min(2, delta * 60);
           enemy.mesh.position.x += Math.cos(enemy.mesh.rotation.y) * shove;
           enemy.mesh.position.z -= Math.sin(enemy.mesh.rotation.y) * shove;
         } else if (enemy.hijacked && !enemy.dead) {
-          enemy.mesh.rotation.z = 0;
+          enemy.mesh.rotation.z = leanRoll(enemy.dyn);
         }
 
         // ── NULL-WAVE CORRUPTION (host/solo authoritative) ──────────────
@@ -19914,14 +20791,14 @@ const ForestSurvivalGame = () => {
         for (let bi = 0; bi < enemies.length; bi++) {
           const e = enemies[bi];
           if (e.dead || e.health <= 0) continue;
-          if (e.type !== 'boss' && !e.isMiniBoss) continue;
+          if (e.type !== 'boss' && !e.isMiniBoss && !e.storyName) continue;
           if (!tracked || e.health / e.maxHealth < tracked.health / tracked.maxHealth) tracked = e;
         }
         if (import.meta.env.DEV && devTest.fakeBoss) {
           setBossHealth('Overlord', devTest.fakeBoss.hp, 1, devTest.fakeBoss.phase);
         } else if (tracked) {
           setBossHealth(
-            tracked.type === 'boss' ? 'Overlord' : 'Crowned Elite',
+            tracked.storyName ?? (tracked.type === 'boss' ? 'Overlord' : 'Crowned Elite'),
             tracked.health, tracked.maxHealth, tracked.bossPhase ?? 1,
                 );
         } else {
@@ -20068,11 +20945,18 @@ const ForestSurvivalGame = () => {
             blips.push({ x: allies[a].x, z: allies[a].z, color: toHex(allies[a].color), alive: allies[a].alive, kind: 'ally' });
           }
         }
+        if (storyMinimap) storyMinimap((x, z, color, kind) => blips.push({ x, z, color, alive: true, kind }));
         for (let p = 0; p < powerUps.length; p++) {
           const pu = powerUps[p];
           if (pu.collected) continue;
           const root = pu.mesh as unknown as THREE.Object3D;
           blips.push({ x: root.position.x, z: root.position.z, color: (root.userData.tagColor as string | undefined) ?? '#ffffff', alive: true, kind: 'pickup' });
+        }
+        // Unlooted scavenger sites — pinned to the rim when out of range, so
+        // the endless map always shows somewhere worth going.
+        for (const site of worldSites.values()) {
+          if (lootedSites.has(site.key)) continue;
+          blips.push({ x: site.x, z: site.z, color: site.kind === 'outpost' ? '#ffb265' : '#ffd27a', alive: true, kind: 'site' });
         }
         // Airdrop crates show as loot too, in their reward's hue (falling ones
         // as well — the radar is how you find where it will land).
@@ -20561,6 +21445,12 @@ const ForestSurvivalGame = () => {
       });
       await yieldFrame();
 
+      // ── STORY: the Mule, the squad rig and the objective markers ────────
+      if (storyPrewarm) {
+        await stage('Story', false, () => { storyPrewarm?.(wp.x, wp.z); });
+        await yieldFrame();
+      }
+
       // ── STAGE 3b: enemy archetypes ─────────────────────────────────────
       // Build + render one pooled mesh of EVERY enemy species so their shared
       // MeshStandard body/accent/glow + MeshBasic eye + LOD programs (the single
@@ -20744,6 +21634,7 @@ const ForestSurvivalGame = () => {
         // an allocation-free, recompile-free reuse.
         prewarmEnemyIds.forEach((id) => smartEnemyManager.releaseMeshById(id));
         prewarmEnemyIds = [];
+        storyEndPrewarm?.();
       } catch (err) {
         console.warn('[Warmup] teardown failed (non-fatal):', err);
       }
@@ -20799,6 +21690,997 @@ const ForestSurvivalGame = () => {
         }
       }, 100);
     });
+
+    // ════════════════════════════════════════════════════════════════════
+    // STORY CAMPAIGN RUNTIME — built only for a story chapter.
+    //
+    // The director (story/StoryDirector.ts) owns the chapter's flow; this
+    // block is its hands inside the run: spawning and naming robots, the
+    // Mule, the squad, the cinematic / chase camera, the HUD readouts and
+    // the story's input. Everything it creates is disposed in storyDispose.
+    // ════════════════════════════════════════════════════════════════════
+    const rt = storyRuntime;
+    if (storyLaunch && rt) {
+      const launch = storyLaunch;
+      rt.registerStorySounds();
+      soundManager.prepare(rt.STORY_SOUNDS);
+      const JEEP_MAX_SPEED = rt.JEEP_MAX_SPEED;
+      const props = new rt.StoryProps(scene, visualGroundY);
+      const jeep = new rt.StoryJeep(scene);
+      const rpm = new RemotePlayerManager(scene, { shadows: graphicsPreset.shadowsEnabled });
+      const storyHeading = () => euler.y + Math.PI;
+      const _obstacleOut: TerrainObject[] = [];
+      const storyObstacles = (x: number, z: number, r: number): TerrainObject[] => {
+        _obstacleOut.length = 0;
+        const idx = runCtx.queryObstacles(x, z, r);
+        for (let k = 0; k < idx.length; k++) {
+          const o = terrainObjects[idx[k]];
+          if (o) _obstacleOut.push(o);
+        }
+        return _obstacleOut;
+      };
+
+      // ── Failing the chapter (an objective's clock, or a squadmate bled out) ──
+      const storyFailNow = (reason: string) => {
+        storyEventsRef.current?.fail(reason);
+        if (playerEliminated || isGameOver) return;
+        health = 0;
+        playerEliminated = true;
+        beginPlayerDeath(null);
+        updateGameState();
+      };
+
+      // ── The squad (and the player's own body for third-person shots) ──
+      const storyFought = new Set<ClassId>([launch.lead]);
+      const _sqTo = new THREE.Vector3();
+      const squad = new rt.StoryCompanions({
+        rpm,
+        player: camera.position,
+        playerHeading: storyHeading,
+        playerEyeHeight: () => currentCameraHeight,
+        groundY: visualGroundY,
+        obstacles: storyObstacles,
+        enemies: () => enemies,
+        jeep: () => (jeep.isPlaced ? jeep : null),
+        inJeep: () => storyInJeep,
+        playerWeapon: () => currentWeapon,
+        fire: (from, target, damage, hit, heavy, aggro) => {
+          const tp = target.mesh.position;
+          const miss = hit ? 0 : 1;
+          _sqTo.set(
+            tp.x + miss * (Math.random() - 0.5) * 3.2,
+            tp.y + 1.2 * (ENEMY_SCALE[target.type] ?? 1) + miss * Math.random() * 1.6,
+            tp.z + miss * (Math.random() - 0.5) * 3.2,
+          );
+          bulletTracers.push(new BulletTracer(scene, from, _sqTo, heavy ? 0xffc46b : 0xffe7a8));
+          muzzleFlashes.push(new MuzzleFlash(scene, from, 0xffaa44));
+          soundManager.playAt(heavy ? 'shoot_rifle' : 'shoot', from.x, from.y, from.z, heavy ? 0.42 : 0.3, 0.92 + Math.random() * 0.16);
+          if (hit) {
+            allyStrike(null, target, damage, from);
+            // The robot that got shot turns on the Warden who shot it.
+            if (aggro && !target.dead && target.health > 0) {
+              target.allyAggressor = aggro;
+              target.allyAggroUntil = Date.now() + ALLY_AGGRO_MS;
+            }
+          }
+        },
+        bark: (who, text) => storyDirector?.bark(who, text),
+        sound: (name, x, y, z, volume, rate = 1) => soundManager.playAt(name, x, y, z, volume, rate),
+        events: {
+          roster: (ids) => setStorySquadIds([...ids]),
+          downed: (id) => {
+            const how = touchControls.enabled ? 'hold the action button' : `hold ${hudKeyLabel(kb().inspect)}`;
+            pushTopBanner({
+              id: `story-down-${id}-${performance.now()}`,
+              eyebrow: 'Squadmate down',
+              title: rt.CAST[id].callsign,
+              subtitle: `Get to them and ${how} to revive — before they bleed out`,
+              accent: '#ff5a5f',
+              ms: 3400,
+            });
+            soundManager.play('playerHurt', 0.45, false, 0.75);
+            haptic('hit');
+          },
+          revived: (id, byPlayer) => {
+            if (byPlayer) {
+              storyEventsRef.current?.commend('field_medic');
+              showPowerMessage(`${rt.CAST[id].callsign} is back up`, 1500);
+            }
+          },
+          bledOut: (id) => storyFailNow(`${rt.CAST[id].callsign} bled out. Keep your squad alive — get to a downed Warden before the clock runs out.`),
+        },
+        // Squadmates' signature powers: App owns the damage, healing and VFX.
+        ability: {
+          burst: (x, y, z, color) => abilitySystem.createActivationBurst(scene, new THREE.Vector3(x, y, z), color, { intensity: 0.9 }),
+          strike: (target, dmg, from) => allyStrike(null, target, dmg, from),
+          blast: (x, z, damage) => {
+            // A squad charge never goes off on top of the player.
+            if (Math.hypot(x - camera.position.x, z - camera.position.z) < 12) return false;
+            explodeRocket(new THREE.Vector3(x, visualGroundY(x, z) + 0.4, z), damage);
+            return true;
+          },
+          ignite: (target, ms, dps) => igniteEnemy(target, ms, dps),
+          healPlayer: (amount) => {
+            if (playerEliminated || isGameOver) return 0;
+            const before = health;
+            health = Math.min(playerMaxHealth, health + amount);
+            if (health > before) {
+              showPowerMessage(`Field Triage · +${Math.round(health - before)} HP`, 1400);
+              updateGameState();
+            }
+            return health - before;
+          },
+          playerHealth: () => health / Math.max(1, playerMaxHealth),
+        },
+      }, launch.lead, launch.difficulty, {
+        // Chapter 1 rookies → Chapter 12 veterans (aim, reaction, target sense).
+        skill: launch.chapterIndex / Math.max(1, rt.CHAPTERS.length - 1),
+        arsenal: launch.chapter.arsenal,
+      });
+
+      // ── Robots ──
+      const STORY_INTROS: Partial<Record<StoryEnemy, { name: string; tag: string; blurb: string; accent: string }>> = {
+        ranged: { name: 'Sniper', tag: 'RANGED · TELEGRAPHED BOLT', blurb: 'Cyan crystal rifle. Strafe before the muzzle blooms — block their line of sight with cover.', accent: '#6effff' },
+        bulwark: { name: 'Bulwark', tag: 'ARMOURED · FRONTAL SHIELD', blurb: 'Its shield eats anything hitting the front arc. Flank it — shots from the side or behind land in full.', accent: '#5fd8ff' },
+        leaper: { name: 'Leaper', tag: 'AMBUSHER · POUNCE', blurb: 'It crouches and howls before it springs — and it clears cover. Move the moment you hear it.', accent: '#ff8c2e' },
+        howler: { name: 'Howler', tag: 'SUPPORT · OVERSHIELD', blurb: 'It never attacks — it shields everything around it. Kill it first or nothing else will die.', accent: '#d08cff' },
+        splitter: { name: 'Splitter', tag: 'HOST · SPLITS ON DEATH', blurb: 'Bursts into three runners when it dies. Kill it at range, ideally with splash.', accent: '#b6ff5a' },
+        revenant: { name: 'Revenant', tag: 'APEX · TRICKSTER', blurb: 'A gold-shielded blink-hunter. Catch it off-guard, blow an explosive next to it, or turn a hacked robot on it.', accent: '#ffc24a' },
+      };
+      const storyIntroduce = (t: StoryEnemy) => {
+        const intro = STORY_INTROS[t];
+        if (!intro || storySeenIntros.has(t)) return;
+        storySeenIntros.add(t);
+        setEnemyIntro({ id: Date.now(), ...intro, icon: 'crosshair' });
+        soundManager.play('powerUp', 0.6, false, 1.2);
+      };
+      const storySpawn = (n: number, mix: Mix | undefined, dist: [number, number], bearing: number | null, spread: number): number => {
+        let got = 0;
+        for (let k = 0; k < n; k++) {
+          const type = rt.StoryDirector.pickFromMix(mix);
+          const d = dist[0] + Math.random() * Math.max(0, dist[1] - dist[0]);
+          const b = bearing === null ? Math.random() * Math.PI * 2 : bearing + (Math.random() - 0.5) * spread;
+          const made = spawnEnemyBatch(1, type as PooledEnemyType, false, d, b);
+          if (made > 0) { got += made; storyIntroduce(type); }
+        }
+        return got;
+      };
+      const storySpawnBoss = (spec: BossSpec, x: number, z: number): Enemy[] => {
+        const out: Enemy[] = [];
+        const count = spec.count ?? 1;
+        const dist = Math.max(16, Math.hypot(x - camera.position.x, z - camera.position.z));
+        const base = Math.atan2(z - camera.position.z, x - camera.position.x);
+        for (let k = 0; k < count; k++) {
+          const before = enemies.length;
+          const made = spawnEnemyBatch(1, spec.kind as PooledEnemyType, spec.crowned === true, dist, base + (k - (count - 1) / 2) * 0.35);
+          if (made <= 0 || enemies.length <= before) continue;
+          const e = enemies[enemies.length - 1];
+          e.storyName = spec.name;
+          if (spec.hp && spec.hp !== 1) { e.health *= spec.hp; e.maxHealth *= spec.hp; }
+          out.push(e);
+        }
+        if (out.length) {
+          setEnemyIntro({ id: Date.now(), name: spec.name, tag: spec.tag, blurb: spec.blurb, accent: spec.accent, icon: 'crown' });
+          window.setTimeout(() => { if (!isSceneDisposed && !isGameOver) soundManager.play('boss_roar', 0.85, false, 0.95); }, 380);
+        }
+        return out;
+      };
+      /** Quietly retire every hostile robot (before a calm scene): no score, no drops, no wreck. */
+      const storyRemoveHostiles = () => {
+        for (let k = 0; k < enemies.length; k++) {
+          const e = enemies[k];
+          if (e.dead || e.hijacked) continue;
+          clearHackState(e);
+          clearEnemyCC(e);
+          clearEnemyBurn(e);
+          clearNetEventVisuals(e);
+          e.dead = true;
+          e.deathTime = 0.0001;
+          e.deathElapsed = 99;
+        }
+      };
+
+      // ── Kit ──
+      const storyGrantArsenal = (weapons: WeaponKey[], throwables?: Partial<Record<ThrowableKey, number>>, announce = false) => {
+        const fresh: WeaponKey[] = [];
+        for (const w of weapons) {
+          if (!WEAPONS[w]) continue;
+          if (!unlockedWeapons.includes(w)) { unlockedWeapons.push(w); fresh.push(w); }
+          if (isGunKey(w)) {
+            reserveAmmo[w] = Math.max(reserveAmmo[w] ?? 0, startingReserve(w, ammoRulesNow(), perkBonuses.maxAmmoMult));
+            const full = effectiveMaxAmmo(w);
+            if (w === currentWeapon) ammo = Math.max(ammo, full);
+            else magAmmo[w] = Math.max(magAmmo[w] ?? 0, full);
+          }
+        }
+        if (throwables) {
+          for (const [k, n] of Object.entries(throwables)) {
+            const kind = k as ThrowableKind;
+            if (!(kind in grenadeCount)) continue;
+            grenadeCount[kind] = Math.min(THROWABLES[kind].max, grenadeCount[kind] + (n ?? 0));
+          }
+        }
+        // Walk into a fight with a long gun up, not the sidearm.
+        if (currentWeapon === 'pistol') {
+          const best = ['rifle', 'smg', 'shotgun'].find((w) => unlockedWeapons.includes(w));
+          if (best) equipWeapon(best, 'none');
+        }
+        squad.setArsenal(unlockedWeapons);
+        if (announce) {
+          fresh.forEach((w, k) => pushTopBanner({
+            id: `story-unlock-${w}-${performance.now()}-${k}`,
+            eyebrow: 'Weapon unlocked',
+            title: WEAPONS[w].name,
+            subtitle: 'Loaded and on your weapon wheel — hold T to switch',
+            art: <GunIcon id={w} style={{ width: '100%', height: '100%' }} />,
+            accent: '#2ee8b4',
+            ms: 3800,
+          }));
+          if (fresh.length) soundManager.play('cue_achievement', 0.55, false, 0.9);
+        }
+        updateGameState();
+      };
+
+      // ── The Mule ──
+      const _exitV = new THREE.Vector3();
+      let storyTouchHeld = false;
+      // Climbing in / out of the Mule (the squad module animates the bodies).
+      let storyAlighting = false;
+      let storyAlightSpot: { x: number; z: number } | null = null;
+      let storyAlightYaw = 0;
+      /** Seconds left on the third-person → first-person camera blend after climbing out. */
+      let storyCamBlend = 0;
+      let chaseFromEye = false;
+      const _boardEye = new THREE.Vector3();
+      const _boardLook = new THREE.Vector3();
+      const storySyncLocks = () => {
+        // The tutorial's movement lock is the one gate walking, the touch
+        // stick, jumping and the melee lunge all honour — reuse it.
+        tutorialLocks.move = storyCinematic || storyFrozen || storyInJeep;
+        squad.setSelfVisible(storyCinematic || storyInJeep || storyCamBlend > 0);
+      };
+      const storyEnterJeep = () => {
+        if (storyInJeep || !jeep.isPlaced || isGameOver || playerEliminated) return;
+        storyInJeep = true;
+        mouseDown = false;
+        isAiming = false;
+        isCrouching = false;
+        if (wheelOpen) closeWheel(false);
+        // The camera pulls out of the player's head into the chase view while
+        // their body walks to the door, steps up and swings into the seat.
+        _boardEye.copy(camera.position);
+        camera.getWorldDirection(_boardLook).multiplyScalar(10).add(camera.position);
+        chaseFromEye = true;
+        euler.y = jeep.heading + Math.PI;
+        euler.x = -0.1;
+        squad.beginBoard();
+        storySyncLocks();
+        storyEngine?.stop(0.1);
+        storyEngine = null; // cranks once the driver is in the seat
+        setStoryDriving(true);
+      };
+      const storyExitJeepFn = () => {
+        if (!storyInJeep || storyAlighting || !squad.selfIsSeated) return;
+        // Nobody bails out of a moving car.
+        if (jeep.speedAbs > 9) { showPowerMessage('Slow down to climb out', 1200, 'warn'); return; }
+        const sp = jeep.exitSpot(_exitV);
+        const spot = overlapsTerrain(sp.x, sp.z, 1.4) ? findPickupSpot(sp.x, sp.z, 2, 7) : { x: sp.x, z: sp.z };
+        storyAlighting = true;
+        storyAlightSpot = spot;
+        jeep.seat('driver', _exitV);
+        storyAlightYaw = Math.atan2(spot.x - _exitV.x, spot.z - _exitV.z);
+        squad.beginAlight(spot.x, spot.z);
+        storyEngine?.stop(0.6);
+        storyEngine = null;
+        soundManager.play('jeep_impact', 0.16, false, 1.5);
+        setStoryDriving(false);
+      };
+      /** The climb-out finished: hand the player back their own eyes. */
+      const storyFinishAlight = () => {
+        const spot = storyAlightSpot ?? { x: camera.position.x, z: camera.position.z };
+        storyAlighting = false;
+        storyAlightSpot = null;
+        storyInJeep = false;
+        camera.position.set(spot.x, standingHeight, spot.z);
+        velocityY = 0;
+        currentCameraHeight = standingHeight;
+        euler.y = storyAlightYaw - Math.PI;
+        euler.x = 0;
+        storyCamBlend = 0.45;
+        storySyncLocks();
+      };
+      storyExitJeep = storyExitJeepFn;
+
+      // Ramming: anything in front of the bumper at speed gets run over.
+      const ramAt = new WeakMap<Enemy, number>();
+      const _ramDir = new THREE.Vector3();
+      let storyRams = 0;
+      const ramBase = launch.replay ? 0 : (storyStore.slot(launch.slot)?.stats.rams ?? 0);
+      let roadWarriorDone = false;
+      const storyRam = () => {
+        const sp = jeep.speedAbs;
+        if (sp < 7) return;
+        const s = Math.sin(jeep.heading), c = Math.cos(jeep.heading);
+        const fwd = jeep.speed >= 0 ? 1 : -1;
+        const now = runCtx.nowMs;
+        for (let k = 0; k < enemies.length; k++) {
+          const e = enemies[k];
+          if (e.dead || e.health <= 0 || e.hijacked) continue;
+          const dx = e.mesh.position.x - jeep.x, dz = e.mesh.position.z - jeep.z;
+          const along = (dx * s + dz * c) * fwd;
+          const side = Math.abs(dx * c - dz * s);
+          const size = ENEMY_SCALE[e.type] ?? 1;
+          if (along < -1 || along > 6.2 + size * 1.2 || side > 2.8 + size * 0.9) continue;
+          if ((ramAt.get(e) ?? 0) > now) continue;
+          ramAt.set(e, now + 700);
+          const heavy = e.type === 'tank' || e.type === 'boss' || e.isMiniBoss === true;
+          const raw = (sp - 4) * (heavy ? 3.2 : 5.5);
+          const dmg = e.type === 'boss' ? capBossHit(e, raw) : Math.min(e.maxHealth + 60, raw);
+          e.health -= dmg;
+          e.damageFlashTime = 0.5;
+          if (!e.hitImpulse) e.hitImpulse = new THREE.Vector3();
+          e.hitImpulse.set(s * fwd, 0, c * fwd);
+          _ramDir.set(s * fwd, 0.3, c * fwd).normalize();
+          robotSparks.push(new RobotHitSparks(scene, e.mesh.position.clone(), _ramDir.clone(), heavy ? 18 : 12));
+          stampEnemyDamage(e, dmg, e.health <= 0, undefined, jeep.group.position);
+          soundManager.play('jeep_impact', heavy ? 0.85 : 0.65, false, heavy ? 0.7 : 1.05);
+          soundManager.play('enemyHit', 0.8, false, 0.7);
+          cameraShakeIntensity = Math.min(cameraShakeIntensity + (heavy ? 0.25 : 0.12), 0.5);
+          haptic('hit');
+          if (e.health <= 0) {
+            handleEnemyKilled(e, false);
+            // Run over: launched along the bumper, tumbling.
+            const v = Math.min(28, sp * 0.65);
+            e.deathVel = new THREE.Vector3(s * fwd * v, 8 + Math.random() * 3, c * fwd * v);
+            e.deathSpin = new THREE.Vector3((Math.random() - 0.5) * 16, (Math.random() - 0.5) * 10, (Math.random() - 0.5) * 18);
+            e.deathStarted = true;
+            e.deathTime = 1.7;
+            storyRams++;
+            if (!roadWarriorDone && ramBase + storyRams >= 50) { roadWarriorDone = true; storyEventsRef.current?.commend('road_warrior'); }
+            if (gameSettingsManager.getSetting('killFeed')) addKillFeedEntry('Run over!', 'combo');
+          } else {
+            e.mesh.position.x += s * fwd * (heavy ? 1.2 : 3);
+            e.mesh.position.z += c * fwd * (heavy ? 1.2 : 3);
+          }
+          jeep.slow(heavy ? 0.5 : 0.9);
+        }
+      };
+
+      // ── Cinematic / chase camera (swapped in around the draw) ──
+      const _scPos = new THREE.Vector3();
+      const _scQuat = new THREE.Quaternion();
+      let _scFov = 0;
+      const _chasePos = new THREE.Vector3();
+      const _chaseLook = new THREE.Vector3();
+      const _wantPos = new THREE.Vector3();
+      const _wantLook = new THREE.Vector3();
+      let chaseInit = false;
+      let lastCamMs = performance.now();
+      let hidGun = false;
+      let hidShield = false;
+      storyCameraOverride = () => {
+        const d = storyDirector;
+        const now = performance.now();
+        const dt = Math.min(0.1, (now - lastCamMs) / 1000);
+        lastCamMs = now;
+        let fov: number;
+        if (d && d.cameraPose()) {
+          _wantPos.copy(d.camPos);
+          _wantLook.copy(d.camLook);
+          fov = d.camFov;
+          chaseInit = false;
+        } else if (storyInJeep && jeep.isPlaced) {
+          const orbit = Math.atan2(Math.sin(euler.y - (jeep.heading + Math.PI)), Math.cos(euler.y - (jeep.heading + Math.PI)));
+          fov = jeep.chaseCamera(_wantPos, _wantLook, orbit, visualGroundY);
+          if (!chaseInit && chaseFromEye) {
+            // Start at the player's own eyes and drift out to the chase view.
+            _chasePos.copy(_boardEye);
+            _chaseLook.copy(_boardLook);
+            chaseInit = true;
+            chaseFromEye = false;
+          }
+          if (!chaseInit) { _chasePos.copy(_wantPos); _chaseLook.copy(_wantLook); chaseInit = true; }
+          else {
+            const k = 1 - Math.exp(-dt * 7);
+            _chasePos.lerp(_wantPos, k);
+            _chaseLook.lerp(_wantLook, Math.min(1, k * 1.6));
+          }
+          _wantPos.copy(_chasePos);
+          _wantLook.copy(_chaseLook);
+        } else if (storyCamBlend > 0 && chaseInit) {
+          // Climbed out: settle from the chase view back into the player's eyes.
+          storyCamBlend -= dt;
+          const cy = Math.cos(euler.x);
+          _wantPos.copy(camera.position);
+          _wantLook.set(
+            camera.position.x - Math.sin(euler.y) * cy * 10,
+            camera.position.y + Math.sin(euler.x) * 10,
+            camera.position.z - Math.cos(euler.y) * cy * 10,
+          );
+          const k = 1 - Math.exp(-dt * 11);
+          _chasePos.lerp(_wantPos, k);
+          _chaseLook.lerp(_wantLook, k);
+          _wantPos.copy(_chasePos);
+          _wantLook.copy(_chaseLook);
+          fov = camera.fov;
+          if (storyCamBlend <= 0) { storyCamBlend = 0; chaseInit = false; storySyncLocks(); return false; }
+        } else {
+          chaseInit = false;
+          return false;
+        }
+        _scPos.copy(camera.position);
+        _scQuat.copy(camera.quaternion);
+        _scFov = camera.fov;
+        camera.position.copy(_wantPos);
+        camera.lookAt(_wantLook);
+        camera.fov = fov;
+        camera.updateProjectionMatrix();
+        camera.updateMatrixWorld();
+        // The FPS viewmodel and the riot shield hang off the camera — hide them
+        // for this draw. (Never the camera's lights: toggling a light changes
+        // the light count and recompiles every lit material.)
+        hidGun = gunModel.group.visible;
+        if (hidGun) gunModel.group.visible = false;
+        hidShield = shieldMesh.visible;
+        if (hidShield) shieldMesh.visible = false;
+        return true;
+      };
+      storyRestoreCamera = () => {
+        camera.position.copy(_scPos);
+        camera.quaternion.copy(_scQuat);
+        camera.fov = _scFov;
+        camera.updateProjectionMatrix();
+        camera.updateMatrixWorld();
+        if (hidGun) gunModel.group.visible = true;
+        if (hidShield) shieldMesh.visible = true;
+        hidGun = hidShield = false;
+      };
+
+      // ── HUD readouts (DOM writes, change-detected — never React state) ──
+      const _wpV = new THREE.Vector3();
+      let wpShown = false;
+      let lastWpLabel = '';
+      // Squad panel rows + the marker over a downed Warden.
+      const _sqV = new THREE.Vector3();
+      const sqRows: { id: ClassId; hp: number; downed: boolean; bleed: number; reviving: boolean; aboard: boolean; ability: string; x: number; y: number; z: number }[] = [];
+      const sqLast = new Map<string, { w: number; c: string; s: string; m: boolean; mt: string }>();
+      const writeSquadHud = () => {
+        const els = storyHudRef.current;
+        const n = squad.hudRows(sqRows);
+        const W = window.innerWidth, H = window.innerHeight;
+        for (let k = 0; k < n; k++) {
+          const r = sqRows[k];
+          const e = els.squad[r.id];
+          if (!e) continue;
+          let last = sqLast.get(r.id);
+          if (!last) { last = { w: -1, c: '', s: '~', m: false, mt: '' }; sqLast.set(r.id, last); }
+          const w = r.downed ? 0 : Math.round(r.hp * 50) * 2;
+          const c = r.downed || r.hp < 0.3 ? '#ff5a5f' : r.hp < 0.6 ? '#ffb265' : '#2ee8b4';
+          if (e.bar && (w !== last.w || c !== last.c)) { e.bar.style.width = `${w}%`; e.bar.style.background = c; last.w = w; last.c = c; }
+          const s = r.downed ? (r.reviving ? 'REVIVING' : `DOWN ${Math.ceil(r.bleed)}s`) : r.aboard ? 'IN THE MULE' : r.ability || (r.hp < 0.3 ? 'CRITICAL' : '');
+          if (e.state && s !== last.s) {
+            e.state.textContent = s;
+            e.state.style.color = r.downed || (r.hp < 0.3 && !r.ability) ? '#ff8a8d' : r.ability ? '#ffd27a' : 'rgba(255,255,255,0.55)';
+            last.s = s;
+          }
+          if (!e.marker) continue;
+          const show = r.downed && !storyCinematic && !storyFrozen;
+          if (show) _sqV.set(r.x, r.y + 2.2, r.z).project(camera);
+          if (!show || _sqV.z > 1) {
+            if (last.m) { e.marker.style.display = 'none'; last.m = false; }
+            continue;
+          }
+          // Clamped by the label's half-width so the name and clock stay readable at the edges.
+          const x = Math.max(90, Math.min(W - 90, (_sqV.x * 0.5 + 0.5) * W));
+          const y = Math.max(80, Math.min(H - 150, (-_sqV.y * 0.5 + 0.5) * H));
+          e.marker.style.transform = `translate(${x.toFixed(0)}px, ${y.toFixed(0)}px) translate(-50%, -50%)`;
+          if (!last.m) { e.marker.style.display = 'flex'; last.m = true; }
+          const dm = Math.round(Math.hypot(r.x - camera.position.x, r.z - camera.position.z) * 0.5);
+          const mt = r.reviving ? `${rt.CAST[r.id].callsign} · reviving` : `${rt.CAST[r.id].callsign} · ${Math.ceil(r.bleed)}s · ${dm} m`;
+          if (e.markerText && mt !== last.mt) { e.markerText.textContent = mt; last.mt = mt; }
+        }
+      };
+      storyProjectHud = () => {
+        writeSquadHud();
+        const els = storyHudRef.current;
+        const el = els.waypoint;
+        if (!el) return;
+        const wp = storyDirector?.live.waypoint ?? null;
+        if (!wp || storyCinematic || storyFrozen) {
+          if (wpShown) { el.style.transform = 'translate(-9999px,-9999px)'; wpShown = false; }
+          return;
+        }
+        _wpV.set(wp.x, wp.y, wp.z).project(camera);
+        const W = window.innerWidth, H = window.innerHeight;
+        let x = (_wpV.x * 0.5 + 0.5) * W;
+        let y = (-_wpV.y * 0.5 + 0.5) * H;
+        if (_wpV.z > 1) { x = W - x; y = H * 0.8; }
+        x = Math.max(40, Math.min(W - 40, x));
+        y = Math.max(80, Math.min(H - 120, y));
+        el.style.transform = `translate(${x.toFixed(0)}px, ${y.toFixed(0)}px) translate(-50%, -50%)`;
+        wpShown = true;
+        if (wp.label !== lastWpLabel && els.waypointLabel) { els.waypointLabel.textContent = wp.label; lastWpLabel = wp.label; }
+      };
+      let lastProgText = '';
+      let lastProgPct = -1;
+      let lastProgShown: boolean | null = null;
+      let lastHint = '';
+      let lastSpeed = -1;
+      let lastDist = -1;
+      const writeHud = () => {
+        const els = storyHudRef.current;
+        const live = storyDirector?.live;
+        if (!live) return;
+        if (els.progressText && live.progressText !== lastProgText) { els.progressText.textContent = live.progressText; lastProgText = live.progressText; }
+        if (els.progressWrap && live.progressShown !== lastProgShown) { els.progressWrap.style.display = live.progressShown ? 'flex' : 'none'; lastProgShown = live.progressShown; }
+        const pct = Math.round(live.progressFrac * 100);
+        if (els.progressBar && pct !== lastProgPct) { els.progressBar.style.width = `${pct}%`; lastProgPct = pct; }
+        if (els.hint && live.hint !== lastHint) { els.hint.textContent = live.hint; lastHint = live.hint; }
+        if (els.waypointDist && live.waypoint) {
+          const dm = Math.round(Math.hypot(live.waypoint.x - camera.position.x, live.waypoint.z - camera.position.z) * 0.5);
+          if (dm !== lastDist) { els.waypointDist.textContent = `${dm} m`; lastDist = dm; }
+        }
+        if (storyInJeep) {
+          const kmh = Math.round(jeep.speedAbs * 2);
+          if (kmh !== lastSpeed) {
+            lastSpeed = kmh;
+            if (els.speed) els.speed.textContent = String(kmh);
+            if (els.speedBar) els.speedBar.style.width = `${Math.min(100, (jeep.speedAbs / JEEP_MAX_SPEED) * 100).toFixed(0)}%`;
+          }
+        }
+      };
+
+      // ── The director's host ──
+      let directorPrompt: string | null = null;
+      let pushedPrompt: string | null = null;
+      const storyStartMs = performance.now();
+      const storySetFrozen = (on: boolean) => {
+        storyFrozen = on;
+        storySyncLocks();
+        if (on) {
+          mouseDown = false;
+          if (wheelOpen) closeWheel(false);
+          try { if (typeof document.exitPointerLock === 'function') document.exitPointerLock(); } catch { /* iOS Safari */ }
+        } else if (!touchControls.enabled && !isGameOver) {
+          try { void Promise.resolve(renderer.domElement.requestPointerLock()).catch(() => { /* needs a gesture */ }); } catch { /* unsupported */ }
+        }
+      };
+      const host: StoryHost = {
+        ui: {
+          objective: (o) => setStoryObjective(o),
+          line: (l) => {
+            // Harness transcript (dev builds only): every line actually shown.
+            if (import.meta.env.DEV && l) {
+              const w = window as unknown as { __storyLines?: { who: string; you: boolean; text: string }[] };
+              (w.__storyLines ??= []).push({ who: l.callsign || String(l.speaker), you: l.isLead, text: l.text });
+            }
+            setStoryLine(l);
+          },
+          title: (t) => setStoryTitle(t),
+          letterbox: (on) => setStoryLetterbox(on),
+          choice: (c) => {
+            if (import.meta.env.DEV && c) {
+              const w = window as unknown as { __storyLines?: { who: string; you: boolean; text: string }[] };
+              (w.__storyLines ??= []).push({ who: `CHOICE asked by ${c.callsign || '-'}`, you: false, text: [c.prompt, ...c.options.map((o) => `[${o.label}] ${o.detail}`)].join(' | ') });
+            }
+            setStoryChoice(c);
+          },
+          prompt: (t) => { directorPrompt = t; },
+          toast: (eyebrow, title, accent) => pushTopBanner({ id: `story-${performance.now()}`, eyebrow, title, accent, ms: 2300 }),
+        },
+        player: camera.position,
+        playerHeading: storyHeading,
+        groundY: visualGroundY,
+        clearSpot: (x, z, minR, maxR) => (!overlapsTerrain(x, z, 2.4) ? { x, z } : findPickupSpot(x, z, Math.max(2, minR), Math.max(6, maxR))),
+        spireNear: (x, z) => {
+          if (!uplinkNet) return null;
+          let best = -1, bestD = Infinity;
+          for (let i = 0; i < uplinkNet.spires.length; i++) {
+            const sp = uplinkNet.spires[i];
+            if (sp.silenced) continue;
+            const d = (sp.x - x) * (sp.x - x) + (sp.z - z) * (sp.z - z);
+            if (d < bestD) { bestD = d; best = i; }
+          }
+          const sp = best >= 0 ? uplinkNet.spires[best] : null;
+          return sp ? { x: sp.x, z: sp.z, index: best } : null;
+        },
+        silenceSpire: (i) => uplinkNet?.silence(i),
+        dampSpire: (i, on) => uplinkNet?.damp(i, on),
+        ensureKit: (kind) => {
+          if (kind === 'hijack') {
+            if (grenadeCount.hijack < 2) { grenadeCount.hijack = 2; showPowerMessage('Hijack spikes · 2 ready', 1600); updateGameState(); }
+            return;
+          }
+          if (!unlockedWeapons.includes('subverter')) unlockedWeapons.push('subverter');
+          const chips = (currentWeapon === 'subverter' ? ammo : (magAmmo.subverter ?? 0)) + (reserveAmmo.subverter ?? 0);
+          if (chips < 4) {
+            reserveAmmo.subverter = Math.max(reserveAmmo.subverter ?? 0, 8);
+            showPowerMessage('Intrusion chips · resupplied', 1600);
+            updateGameState();
+          }
+        },
+        siteNear: (x, z) => {
+          let best: { x: number; z: number } | null = null;
+          let bestD = 700 * 700;
+          for (const site of worldSites.values()) {
+            if (lootedSites.has(site.key)) continue;
+            const d = (site.x - x) * (site.x - x) + (site.z - z) * (site.z - z);
+            if (d < bestD) { bestD = d; best = { x: site.x, z: site.z }; }
+          }
+          return best;
+        },
+        hijacks: () => storyHijacks,
+        hacks: () => storyHacks,
+        netEvent: (kind, intensity) => {
+          if (kind === 'off') { deactivateNetWaveEvent(); return; }
+          if (netWaveEvent !== 'none' && netWaveEvent !== kind) deactivateNetWaveEvent();
+          activateNetWaveEvent(kind, intensity);
+        },
+        barrage: () => {
+          // The garrison's guns (or whoever has them): three heavy shells walk
+          // onto the densest robot cluster, never closer than 14 m to you.
+          let best: Enemy | null = null, bestN = 0;
+          for (const a of enemies) {
+            if (a.dead || a.hijacked) continue;
+            const pd = Math.hypot(a.mesh.position.x - camera.position.x, a.mesh.position.z - camera.position.z);
+            if (pd < 14 || pd > 95) continue;
+            let n = 0;
+            for (const b of enemies) {
+              if (b.dead || b.hijacked) continue;
+              if (Math.hypot(a.mesh.position.x - b.mesh.position.x, a.mesh.position.z - b.mesh.position.z) < 9) n++;
+            }
+            if (n > bestN) { bestN = n; best = a; }
+          }
+          if (!best) return false;
+          const tx = best.mesh.position.x, tz = best.mesh.position.z;
+          soundManager.play('powerUp', 0.6, false, 0.7);
+          for (let k = 0; k < 4; k++) {
+            window.setTimeout(() => {
+              if (isSceneDisposed || isGameOver || playerEliminated) return;
+              const a = Math.random() * Math.PI * 2, r = k === 0 ? 0 : 2.5 + Math.random() * 4;
+              const x = tx + Math.sin(a) * r, z = tz + Math.cos(a) * r;
+              if (Math.hypot(x - camera.position.x, z - camera.position.z) < 11) return;
+              explodeRocket(new THREE.Vector3(x, visualGroundY(x, z) + 0.4, z), 170);
+            }, 1100 + k * 420);
+          }
+          return true;
+        },
+        supply: () => {
+          const guns = unlockedWeapons.filter(isGunKey).filter((w) => (reserveAmmo[w] ?? 0) < reserveCapOf(w));
+          for (let k = guns.length - 1; k > 0; k--) { const j = Math.floor(Math.random() * (k + 1)); [guns[k], guns[j]] = [guns[j], guns[k]]; }
+          const h = storyHeading();
+          (guns.length === 1 ? [guns[0], guns[0]] : guns.slice(0, 3)).forEach((w, k) => {
+            const a = h + (k - 1) * 0.7;
+            const spot = findPickupSpot(camera.position.x + Math.sin(a) * 7, camera.position.z + Math.cos(a) * 7, 0.5, 3);
+            spawnAmmoPickup(spot.x, spot.z, w, Math.round(AMMO[w].dropRounds * 1.5), 10);
+          });
+          if (guns.length) soundManager.play('powerUp', 0.5, false, 1.4);
+        },
+        lootWindow: () => {
+          // Classic waves reset these in spawnWave(); story objectives are the waves.
+          wavePowerupDrops = 0;
+          waveGrenadeDrops = 0;
+          killsSinceLastDrop = 0;
+          wavePowerupCap = 2;
+        },
+        spawn: storySpawn,
+        spawnBoss: storySpawnBoss,
+        hostiles: livingEnemyCount,
+        removeHostiles: storyRemoveHostiles,
+        setThreat: (lvl) => { wave = Math.max(1, Math.round(lvl)); updateGameState(); },
+        heal: () => { health = playerMaxHealth; updateGameState(); },
+        grantArsenal: storyGrantArsenal,
+        airdrop: (kind) => {
+          const h = storyHeading();
+          enhancedPowerUps.createAirdrop(scene, camera.position.x + Math.sin(h) * 12, camera.position.z + Math.cos(h) * 12, kind ?? 'health');
+          soundManager.play('powerUp', 0.7, false, 1.25);
+        },
+        boom: (x, z, n) => {
+          for (let k = 0; k < n; k++) {
+            window.setTimeout(() => {
+              if (isSceneDisposed) return;
+              const a = Math.random() * Math.PI * 2;
+              const r = k === 0 ? 0 : 4 + Math.random() * 14;
+              const bx = x + Math.cos(a) * r, bz = z + Math.sin(a) * r;
+              if (Math.hypot(bx - camera.position.x, bz - camera.position.z) < 24) return;
+              explodeRocket(new THREE.Vector3(bx, visualGroundY(bx, bz) + 0.6, bz), 150);
+              cameraShakeIntensity = Math.min(cameraShakeIntensity + 0.12, 0.5);
+            }, 160 + k * 230);
+          }
+        },
+        inJeep: () => storyInJeep,
+        jeep: () => (jeep.isPlaced ? { x: jeep.x, z: jeep.z, heading: jeep.heading } : null),
+        placeJeep: (x, z, h) => { if (!storyInJeep) jeep.place(x, z, h, visualGroundY); },
+        teleport: (x, z, h) => {
+          camera.position.set(x, standingHeight, z);
+          velocityY = 0;
+          euler.y = h + Math.PI;
+        },
+        interactHeld: () => held('inspect') || storyTouchHeld,
+        interactLabel: () => (touchControls.enabled ? 'the action button' : hudKeyLabel(kb().inspect)),
+        squadJoin: (ids, inPlace) => { squad.join(ids, inPlace === true); for (const id of ids) storyFought.add(id); },
+        outsideFields: (x, z, margin) => {
+          if (!uplinkNet) return { x, z };
+          let px = x, pz = z;
+          for (let pass = 0; pass < 3; pass++) {
+            let moved = false;
+            for (const sp of uplinkNet.spires) {
+              if (sp.silenced) continue;
+              const dx = px - sp.x, dz = pz - sp.z;
+              const d = Math.hypot(dx, dz);
+              const R = uplinkNet.fieldRadius + margin;
+              if (d >= R) continue;
+              const ux = d > 1e-3 ? dx / d : 1, uz = d > 1e-3 ? dz / d : 0;
+              px = sp.x + ux * R;
+              pz = sp.z + uz * R;
+              moved = true;
+            }
+            if (!moved) break;
+          }
+          return { x: px, z: pz };
+        },
+        squadLeave: (ids) => squad.leave(ids),
+        squadFollowing: () => squad.following(),
+        setCinematic: (on) => {
+          storyCinematic = on;
+          if (on) { mouseDown = false; isAiming = false; if (wheelOpen) closeWheel(false); }
+          storySyncLocks();
+        },
+        setTimeScale: (sc) => { storyTimeScale = sc; },
+        setFrozen: storySetFrozen,
+        sound: (name, vol, rate) => soundManager.play(name, vol ?? 1, false, rate ?? 1),
+        weather: (state) => weatherSystem.forceState(state, false),
+        props,
+        checkpoint: (c) => storyEventsRef.current?.checkpoint(c),
+        complete: (c) => {
+          storySetFrozen(true);
+          storyEngine?.stop(0.6);
+          storyEngine = null;
+          storyEventsRef.current?.complete({
+            ...c, kills: enemiesKilled, score, wave,
+            timeS: (performance.now() - storyStartMs) / 1000,
+            rams: storyRams, fought: [...storyFought],
+          });
+        },
+        fail: (reason) => storyFailNow(reason),
+        commend: (id) => storyEventsRef.current?.commend(id),
+      };
+
+      // ── Per frame (sim running) ──
+      const IDLE: { throttle: number; steer: number; handbrake: boolean } = { throttle: 0, steer: 0, handbrake: false };
+      const HOLD: { throttle: number; steer: number; handbrake: boolean } = { throttle: 0, steer: 0, handbrake: true };
+      const _puff = new THREE.Vector3();
+      const _puffDir = new THREE.Vector3();
+      let puffT = 0;
+      const DUST: Record<string, number> = {
+        deep_forest: 0x6b5a45, military_outpost: 0x7a6e5a, toxic_swamp: 0x4d5a3a, desert_canyon: 0xc79a64,
+        scorched_wasteland: 0x5a4a40, frozen_tundra: 0xe2eaee, ancient_ruins: 0x8a7e6a, autumn_grove: 0x6e5a6a,
+      };
+      const dustColor = DUST[launch.chapter.map] ?? 0x7a6e5a;
+      const reviveVerb = () => (touchControls.enabled ? 'Hold the action button' : `Hold ${hudKeyLabel(kb().inspect)}`);
+      const drive = { throttle: 0, steer: 0, handbrake: false };
+      let redlineDone = false;
+      storyUpdate = (dt, rawDt) => {
+        const d = storyDirector;
+        if (!d) return;
+        if (jeep.isPlaced) {
+          let input = IDLE;
+          if (storyInJeep && (!squad.boardReady || storyAlighting)) input = HOLD;
+          else if (storyInJeep) {
+            const touch = touchControls.enabled;
+            drive.throttle = touch
+              ? THREE.MathUtils.clamp(touchControls.moveY, -1, 1)
+              : (movingRaw('moveForward') ? 1 : 0) - (movingRaw('moveBackward') ? 1 : 0);
+            drive.steer = touch
+              ? THREE.MathUtils.clamp(touchControls.moveX, -1, 1)
+              : (movingRaw('moveRight') ? 1 : 0) - (movingRaw('moveLeft') ? 1 : 0);
+            drive.handbrake = held('jump');
+            input = drive;
+          }
+          jeep.update(dt, input, visualGroundY, storyObstacles);
+          if (storyInJeep) {
+            // The driver's seat IS the player for everything else this frame.
+            jeep.driverEye(camera.position);
+            if (jeep.impact > 7) {
+              cameraShakeIntensity = Math.min(cameraShakeIntensity + jeep.impact * 0.012, 0.55);
+              soundManager.play('jeep_impact', Math.min(1, 0.3 + jeep.impact / 40), false, 0.9 + Math.random() * 0.2);
+              haptic('hit');
+            }
+            storyRam();
+            // Seated: the engine cranks, then idles.
+            if (!storyEngine && squad.selfIsSeated && !storyAlighting) {
+              soundManager.play('jeep_start', 0.75);
+              storyEngine = soundManager.startLoop('jeep_engine', 0.25, { filter: 'lowpass', freq: 800, q: 0.8 });
+            }
+            // Exhaust under throttle (and a lazy idle puff); dust off the rear tyres at speed.
+            puffT -= rawDt;
+            if (puffT <= 0 && storyEngine && jeep.grounded) {
+              puffT = 0.085;
+              const th = Math.max(0, input.throttle);
+              const sp = jeep.speedAbs;
+              const back = jeep.heading + Math.PI;
+              if (th > 0.2 || (sp < 3 && Math.random() < 0.35)) {
+                jeep.exhaustPoint(_puff);
+                _puffDir.set(Math.sin(back), 0, Math.cos(back));
+                pushBlastPuff(_puff, _puffDir, { color: 0x3b3a37, sizeScale: 1.4 + th * 1.4, lifeScale: 0.9 + th * 0.5, opacityScale: 0.5 + th * 0.9, rise: 0.5 });
+              }
+              if (sp > 12) {
+                const k2 = Math.min(1, sp / JEEP_MAX_SPEED);
+                for (const wi of [2, 3]) {
+                  if (Math.random() > 0.35 + k2 * 0.5) continue;
+                  jeep.wheelContact(wi, _puff);
+                  _puffDir.set(Math.sin(back) * (1 + k2 * 2), 0, Math.cos(back) * (1 + k2 * 2));
+                  pushBlastPuff(_puff, _puffDir, { color: dustColor, sizeScale: 2.6 + k2 * 2.4, lifeScale: 1.3 + k2 * 0.6, opacityScale: 0.35 + k2 * 0.55, rise: 0.15 });
+                }
+              }
+            }
+            // The chase camera eases back behind the car when you stop looking around.
+            const want = jeep.heading + Math.PI;
+            euler.y += Math.atan2(Math.sin(want - euler.y), Math.cos(want - euler.y)) * Math.min(1, rawDt * 1.3);
+            const k = Math.min(1, jeep.speedAbs / JEEP_MAX_SPEED);
+            if (storyEngine && storyEngine.alive) {
+              storyEngine.setRate(0.6 + k * 1.15 + Math.max(0, input.throttle) * 0.12);
+              storyEngine.setVolume(0.2 + k * 0.22 + Math.abs(input.throttle) * 0.08, 0.15);
+              storyEngine.setFilter(700 + k * 2600);
+            }
+            if (!redlineDone && jeep.speedAbs >= JEEP_MAX_SPEED * 0.97) {
+              redlineDone = true;
+              storyEventsRef.current?.commend('redline');
+            }
+          }
+          jeep.setLamps(THREE.MathUtils.clamp(atmosphericSettings.starIntensity, 0, 1), storyInJeep && input.throttle < -0.1 && jeep.speed > 1);
+        }
+        squad.update(dt, !storyCinematic && !storyFrozen);
+        if (storyAlighting && squad.selfAlighted) storyFinishAlight();
+        rpm.update(rawDt, camera);
+        props.update(clock.getElapsedTime(), camera.position.x, camera.position.z);
+        d.tick(dt, rawDt);
+        writeHud();
+        // One prompt slot: the director's console prompt wins over the Mule's.
+        let jeepPrompt: string | null = null;
+        if (!storyCinematic && !storyFrozen && !storyInJeep && jeep.canEnterFrom(camera.position.x, camera.position.z)) {
+          jeepPrompt = touchControls.enabled ? 'Drive the Mule' : `Press ${hudKeyLabel(kb().inspect)} to drive the Mule`;
+        }
+        // A downed squadmate within reach beats every other prompt.
+        let revivePrompt: string | null = null;
+        if (!storyCinematic && !storyFrozen && !storyInJeep) {
+          const down = squad.downedNear(camera.position.x, camera.position.z);
+          if (down) {
+            const cs = rt.CAST[down].callsign;
+            if (held('inspect') || storyTouchHeld) {
+              const p = squad.playerReviveTick(down, dt);
+              revivePrompt = `Reviving ${cs}… ${Math.round(p * 10) * 10}%`;
+            } else {
+              squad.playerReviveCancel();
+              revivePrompt = `${reviveVerb()} to revive ${cs}`;
+            }
+          } else {
+            squad.playerReviveCancel();
+          }
+        }
+        const want = storyCinematic || storyFrozen ? null : revivePrompt ?? directorPrompt ?? jeepPrompt;
+        if (want !== pushedPrompt) { pushedPrompt = want; setStoryPrompt(want); }
+      };
+
+      // ── Input ──
+      storyKeyDown = (e) => {
+        const b = kb();
+        if (storyFrozen) return true; // decisions / chapter end own the keyboard
+        if (storyCinematic) {
+          if (e.code === 'Escape') storyDirector?.skip();
+          else if (e.code === 'Space' || e.code === 'Enter' || e.code === b.jump) storyDirector?.advance();
+          return true;
+        }
+        if (e.code === b.inspect) {
+          keys[e.code] = true;
+          if (!storyInJeep && squad.downedNear(camera.position.x, camera.position.z)) return true; // hold to revive
+          if (storyDirector?.wantsInteract && !storyInJeep) return true; // hold at the console
+          if (storyInJeep) { storyExitJeepFn(); return true; }
+          if (jeep.canEnterFrom(camera.position.x, camera.position.z)) { storyEnterJeep(); return true; }
+          keys[e.code] = false;
+          return false; // plain weapon inspect
+        }
+        if (storyInJeep) {
+          if (e.code === 'Escape' || e.code === b.toggleMap) return false; // pause + map still work
+          if (e.code === b.reload) { soundManager.play('jeep_horn', 0.8); return true; }
+          return true; // no guns, throws or abilities from the driver's seat
+        }
+        return false;
+      };
+      storyMouseDown = (e) => {
+        if (storyFrozen) return true;
+        if (storyCinematic) {
+          if (e.button === 0) storyDirector?.advance();
+          return true;
+        }
+        if (storyInJeep) {
+          if (!touchControls.enabled && !paused && !isGameOver && document.pointerLockElement !== renderer.domElement) {
+            try { void Promise.resolve(renderer.domElement.requestPointerLock()).catch(() => { /* needs a gesture */ }); } catch { /* unsupported */ }
+          }
+          return true;
+        }
+        return false;
+      };
+      storyTouchActionRef.current = (down: boolean) => {
+        if (!down) { storyTouchHeld = false; return; }
+        if (!storyInJeep && squad.downedNear(camera.position.x, camera.position.z)) { storyTouchHeld = true; return; }
+        if (storyDirector?.wantsInteract && !storyInJeep) { storyTouchHeld = true; return; }
+        if (storyInJeep) storyExitJeepFn();
+        else if (jeep.canEnterFrom(camera.position.x, camera.position.z)) storyEnterJeep();
+      };
+
+      // ── Radar ──
+      storyMinimap = (push) => {
+        const mates = rpm.getMinimapBlips();
+        for (let a = 0; a < mates.length; a++) {
+          if (!mates[a].name || !mates[a].alive) continue; // the player's own body has no name
+          push(mates[a].x, mates[a].z, `#${(mates[a].color >>> 0).toString(16).padStart(6, '0').slice(-6)}`, 'ally');
+        }
+        const wp = storyDirector?.live.waypoint;
+        if (wp) push(wp.x, wp.z, '#2ee8b4', 'site');
+        if (jeep.isPlaced && !storyInJeep) push(jeep.x, jeep.z, '#ffb24a', 'site');
+      };
+
+      // ── Warmup: show everything once so its programs link behind the loader ──
+      let jeepWarmOnly = false;
+      storyPrewarm = (x, z) => {
+        if (!jeep.isPlaced) { jeep.place(x + 9, z - 6, 0, visualGroundY); jeepWarmOnly = true; }
+        props.prewarm(x, z);
+        squad.setSelfVisible(true);
+      };
+      storyEndPrewarm = () => {
+        props.endPrewarm();
+        if (jeepWarmOnly) { jeep.hide(); jeepWarmOnly = false; }
+        squad.setSelfVisible(storyCinematic || storyInJeep || storyCamBlend > 0);
+      };
+
+      storySquadHurt = (ally, dmg, from) => squad.hurt(ally, dmg, from);
+      storySquadProxies = () => squad.proxies();
+
+      storyDispose = () => {
+        storySquadHurt = null;
+        storySquadProxies = null;
+        storyEngine?.stop(0.1);
+        storyEngine = null;
+        squad.dispose();
+        rpm.dispose();
+        jeep.dispose();
+        props.dispose();
+        storyDirector = null;
+        storyDirectorRef.current = null;
+        storyTouchActionRef.current = null;
+      };
+
+      // The chapter's carried kit, then the director (which may resume at a
+      // checkpoint: re-park the Mule, re-join the squad, top up the arsenal).
+      storyGrantArsenal(launch.chapter.arsenal);
+      storyDirector = new rt.StoryDirector(launch, host);
+      storyDirectorRef.current = storyDirector;
+      if (import.meta.env.DEV) {
+        // Harness hook (dev builds only): step a chapter from the console / CDP.
+        (window as unknown as { __story?: unknown }).__story = {
+          state: () => storyDirector?.debugState(),
+          skip: () => storyDirector?.debugSkip(),
+          jeep: () => ({ placed: jeep.isPlaced, inJeep: storyInJeep, x: jeep.x, z: jeep.z, speed: jeep.speed }),
+          enter: () => storyEnterJeep(),
+          exit: () => storyExitJeepFn(),
+          squad: () => squad.following(),
+          hostiles: () => livingEnemyCount(),
+          player: () => ({ x: camera.position.x, y: camera.position.y, z: camera.position.z, hp: health }),
+          die: () => { if (playerEliminated) return; health = 0; playerEliminated = true; beginPlayerDeath(null); updateGameState(); },
+          hurtMate: (id: ClassId, dmg: number) => squad.debugHurt(id, dmg),
+          abilitiesReady: () => squad.debugAbilitiesReady(),
+          tp: (x: number, z: number) => { camera.position.x = x; camera.position.z = z; },
+          spires: () => (uplinkNet ? uplinkNet.spires.filter((s) => !s.silenced).map((s) => ({ x: s.x, z: s.z })) : []),
+          wp: () => storyDirector?.live.waypoint ?? null,
+          cine: () => ({ cinematic: storyCinematic, yaw: euler.y }),
+          boarding: () => ({ seated: squad.selfIsSeated, ready: squad.boardReady, alighting: storyAlighting, camBlend: storyCamBlend }),
+          heal: () => { if (!playerEliminated) { health = Math.max(health, 100); updateGameState(); } },
+          arsenal: () => [...unlockedWeapons],
+          mates: () => squad.debug(),
+        };
+      }
+    }
 
     const warmupFrame = window.requestAnimationFrame(() => {
       // Run warmup as an async chain so individual stages can yield the
@@ -20998,6 +22880,9 @@ const ForestSurvivalGame = () => {
       remotePlayerUnsubs.length = 0;
       remotePlayerManager?.dispose();
       remotePlayerManager = null;
+      // Story systems (the Mule, the squad, markers, the engine loop).
+      storyDispose?.();
+      storyDispose = null;
       // Free the shared human-wound blood atlas/material/geometries (per-player
       // wound meshes were already detached in each record's dispose above).
       disposePlayerWoundAssets();
@@ -21134,6 +23019,11 @@ const ForestSurvivalGame = () => {
       for (const sp of worldPuffs) sp.dispose(scene);
       worldPuffs.length = 0;
       if (wheelTimer !== null) window.clearTimeout(wheelTimer);
+      combatWheelBridge.set(null);
+      setCombatWheel(null);
+      if (pvpRespawnTimer !== null) window.clearTimeout(pvpRespawnTimer);
+      setTopBanners([]);
+      setPowerBanner(null);
       disposeItemAtlas();
       gunModel.onOverclockCue = null;
       for (const e of enemies) { e.burnFx = undefined; }
@@ -21251,8 +23141,16 @@ const ForestSurvivalGame = () => {
   }, []);
 
   const handleModeSelection = () => {
+    // Solo is the story campaign until it has been finished once. After the
+    // final chapter, Solo opens classic survival exactly as it used to — the
+    // story stays one card away (replays, new stories).
     setGameMode('classic');
-    setShowClassicMenu(true);
+    if (storyStore.isLoaded && storyStore.get().freePlay) {
+      setClassicFromStory(false);
+      setShowClassicMenu(true);
+      return;
+    }
+    setShowStoryMenu(true);
   };
 
   // Handle tutorial mode — open the tutorial map selector instead of
@@ -21293,7 +23191,7 @@ const ForestSurvivalGame = () => {
   // leave the match (see the gameStarted effect below).
   const handleMultiplayerStartGame = useCallback((
     manager: MultiplayerManager,
-    gameMode: 'coop' | 'survival',
+    gameMode: MatchMode,
     timeLimit?: number,
     map?: MapType,
     difficulty?: 'easy' | 'medium' | 'hard' | 'adaptive',
@@ -21388,6 +23286,8 @@ const ForestSurvivalGame = () => {
   // the run with no modifier (the equivalent of skipping it). This is the
   // single gate for the feature — the picker can only be opened from here.
   const handleClassicGameStart = (difficulty: 'easy' | 'medium' | 'hard' | 'adaptive', timeOfDay: 'day' | 'night' | 'auto', map: MapType, isRandom: boolean = false) => {
+    storyLaunchRef.current = null;
+    setStoryActive(false);
     pendingClassicStartRef.current = { difficulty, timeOfDay, map, isRandom };
     setShowClassicMenu(false);
     if (isAuthenticated) {
@@ -21397,7 +23297,244 @@ const ForestSurvivalGame = () => {
     }
   };
 
+  // ── STORY: launching chapters ──────────────────────────────────────────
+  const resetStoryUi = () => {
+    setStoryObjective(null);
+    setStoryLine(null);
+    setStoryTitle(null);
+    setStoryLetterbox(false);
+    setStoryChoice(null);
+    setStoryPrompt(null);
+    setStoryDriving(false);
+    setStoryChapterEnd(null);
+    setStoryFailReason(null);
+    setStorySquadIds([]);
+  };
+  /** Build the scene for a chapter. `inRun` = already in a game (next chapter / retry). */
+  const startStoryLaunch = (launch: StoryLaunch, inRun: boolean) => {
+    if (!storyRuntime) {
+      void loadStoryRuntime().then(() => startStoryLaunch(launch, inRun))
+        .catch((err) => console.error('[story] failed to load the campaign', err));
+      return;
+    }
+    storyLaunchRef.current = launch;
+    storyChapterCommendsRef.current = [];
+    if (!inRun || launch.checkpoint === 0) storyReplayCpRef.current = null;
+    activeRunModifierRef.current = null;
+    pendingClassicStartRef.current = null;
+    setStoryActive(true);
+    resetStoryUi();
+    setClassicDifficulty(launch.difficulty);
+    setClassicTimeOfDay(launch.timeOfDay);
+    setSelectedMap(launch.chapter.map);
+    setIsClassicRandomSession(false);
+    storyRuntime.registerStorySounds();
+    if (inRun) {
+      setGameState({
+        health: 100, maxHealth: 100, ammo: 12, maxAmmo: 12, score: 0, enemiesKilled: 0, wave: 1,
+        isGameOver: false, isVictory: false, combo: 0, killStreak: 0, currentWeapon: 'pistol', unlockedWeapons: ['pistol'],
+      });
+      setIsPaused(false);
+      setShowWaveComplete(false);
+      setWavePerkOffer(null);
+      wavePerkActiveRef.current = false;
+      wavePerkResolverRef.current = null;
+      setActiveRunPerks([]);
+      setPowerUpMessage('');
+      setAbilityHud([]);
+      setAchievementQueue([]);
+      soundManager.unmute();
+      setShowShaderProcessing(true);
+      setGameRestartKey((k) => k + 1);
+    } else {
+      soundManager.initialize();
+      enterImmersiveMode();
+      setShowStoryMenu(false);
+      setShowShaderProcessing(true);
+      setGameStarted(true);
+    }
+  };
+  const continueStory = () => {
+    const launch = storyLaunchRef.current;
+    const slot = launch ? storyStore.slot(launch.slot) : null;
+    if (!launch || !slot || slot.completed || launch.replay || !storyRuntime) { returnToMenu(); return; }
+    startStoryLaunch(storyRuntime.buildLaunch(slot, launch.slot, slot.chapter, launch.difficulty, launch.timeOfDay), true);
+  };
+  /** Retry after a death (or from the pause menu): resume at the last checkpoint. */
+  const retryStoryChapter = () => {
+    const launch = storyLaunchRef.current;
+    if (!launch) return;
+    if (launch.replay) {
+      const cp = storyReplayCpRef.current;
+      startStoryLaunch(cp ? { ...launch, checkpoint: cp.beat, flags: { ...cp.flags }, squad: { ...cp.squad }, team: [...cp.team] } : { ...launch, checkpoint: 0 }, true);
+      return;
+    }
+    const slot = storyStore.slot(launch.slot);
+    if (!slot || !storyRuntime) { returnToMenu(); return; }
+    startStoryLaunch(storyRuntime.buildLaunch(slot, launch.slot, launch.chapterIndex, launch.difficulty, launch.timeOfDay), true);
+  };
+
+  /** Pause-menu snapshot of the running chapter (read once, when the menu opens). */
+  const storyPauseInfo = (): StoryPauseInfo | null => {
+    const launch = storyLaunchRef.current;
+    if (!storyActive || !launch) return null;
+    const slot = launch.replay ? null : storyStore.slot(launch.slot);
+    const checkpoint = launch.replay
+      ? storyReplayCpRef.current?.label ?? null
+      : slot && slot.chapter === launch.chapterIndex && slot.checkpoint > 0 ? slot.cpLabel ?? null : null;
+    const squad = storyDirectorRef.current?.currentSquad ?? launch.squad;
+    return {
+      chapter: launch.chapter.number,
+      title: launch.chapter.title,
+      place: launch.chapter.place,
+      objective: storyObjective?.label ?? null,
+      checkpoint,
+      lead: launch.lead,
+      squad: (Object.keys(squad) as ClassId[]).filter((id) => id !== launch.lead && squad[id] === 'active'),
+      difficulty: launch.difficulty,
+      replay: launch.replay === true,
+      guest: !isAuthenticated,
+    };
+  };
+
+  // ── STORY: what the game loop reports back (saves, deaths, the chapter end) ──
+  useEffect(() => {
+    const toastCommendation = (c: Commendation) => {
+      storyChapterCommendsRef.current.push(c);
+      setAchievementQueue((prev) => [...prev, {
+        id: `story-${c.id}`, name: c.name, description: c.description, icon: 'award',
+        unlocked: true, progress: 1, target: 1, rarity: c.rarity, queueId: Date.now() + Math.random(),
+      }]);
+      soundManager.play('cue_achievement', 0.85);
+    };
+    const award = (id: string) => {
+      const c = storyStore.commend(id);
+      if (c) toastCommendation(c);
+    };
+    storyEventsRef.current = {
+      checkpoint: (c) => {
+        const launch = storyLaunchRef.current;
+        const rt = storyRuntime;
+        if (!launch || !rt) return;
+        if (launch.replay) {
+          storyReplayCpRef.current = { beat: c.beat, label: c.label, flags: c.flags, squad: c.squad, team: c.team };
+          return;
+        }
+        storyStore.update((p) => {
+          const slot = p.slots[launch.slot];
+          if (!slot) return;
+          slot.checkpoint = c.beat;
+          slot.cpLabel = c.label;
+          slot.cp = { flags: c.flags, squad: rt.mergeSquad(launch, c.squad), team: c.team };
+          slot.lastLead = launch.lead;
+          slot.updated = Date.now();
+        });
+      },
+      fall: () => {
+        const launch = storyLaunchRef.current;
+        if (!launch || launch.replay) return;
+        storyStore.update((p) => {
+          const slot = p.slots[launch.slot];
+          if (slot) { slot.falls += 1; slot.stats.deaths += 1; }
+        });
+      },
+      fail: (reason) => setStoryFailReason(reason),
+      commend: award,
+      complete: (r) => {
+        const launch = storyLaunchRef.current;
+        const rt = storyRuntime;
+        if (!launch || !rt) return;
+        const idx = launch.chapterIndex;
+        const isFinal = idx === rt.CHAPTERS.length - 1;
+        const before = storyStore.slot(launch.slot);
+        const squadBefore: Squad = before ? { ...before.squad } : { ...launch.squad };
+        const flagsBefore = before ? { ...before.flags } : { ...launch.flags };
+        const falls = launch.replay ? 0 : (before?.falls ?? 0);
+        let squadAfter: Squad = r.squad;
+        let voiceCount = 0;
+        if (!launch.replay && before) {
+          storyStore.update((p) => {
+            const slot = p.slots[launch.slot];
+            if (!slot) return;
+            slot.squad = rt.mergeSquad(launch, r.squad);
+            slot.flags = r.flags;
+            slot.team = r.team;
+            slot.checkpoint = 0;
+            slot.cpLabel = undefined;
+            slot.cp = undefined;
+            slot.lastLead = launch.lead;
+            voiceCount = addVoice(p, launch.lead);
+            if (!slot.done.includes(idx)) slot.done.push(idx);
+            slot.chapter = Math.max(slot.chapter, idx + 1);
+            slot.stats.kills += r.kills;
+            slot.stats.time += Math.round(r.timeS);
+            slot.stats.rams += r.rams;
+            if (!slot.stats.leads.includes(launch.lead)) slot.stats.leads.push(launch.lead);
+            for (const id of r.fought) if (!slot.stats.fought.includes(id)) slot.stats.fought.push(id);
+            slot.falls = 0;
+            if (isFinal) {
+              slot.completed = true;
+              slot.ending = typeof r.flags.ending === 'string' ? r.flags.ending : 'silence';
+              p.freePlay = true;
+            }
+            slot.updated = Date.now();
+          });
+          squadAfter = storyStore.slot(launch.slot)?.squad ?? r.squad;
+        }
+        // Campaign-wide commendations.
+        const slot = storyStore.slot(launch.slot);
+        if (falls === 0) award('iron_will');
+        if (slot && !launch.replay) {
+          if (voiceCount >= 4) award('every_voice');
+          if (slot.stats.fought.length >= 8) award('full_squad');
+          if (slot.stats.rams >= 50) award('road_warrior');
+          if (isFinal) {
+            if (!Object.values(slot.squad).includes('lost' as SquadState)) award('no_one_left_behind');
+            if (slot.easiest === 'hard') award('hardline');
+          }
+        }
+        // The next chapter's briefing, told to the player's Warden.
+        let next: ChapterEndInfo['next'] = null;
+        if (!isFinal && slot && !launch.replay) {
+          const nl = rt.buildLaunch(slot, launch.slot, slot.chapter, launch.difficulty, launch.timeOfDay);
+          next = { number: nl.chapter.number, title: nl.chapter.title, place: nl.chapter.place, briefing: rt.fillTokens(nl.chapter.briefing, nl.lead, '', nl.flags) };
+        }
+        const endingKey = typeof r.flags.ending === 'string' ? r.flags.ending : null;
+        setStoryChapterEnd({
+          number: launch.chapter.number,
+          title: launch.chapter.title,
+          place: launch.chapter.place,
+          kills: r.kills,
+          timeS: r.timeS,
+          falls,
+          lead: launch.lead,
+          squad: squadAfter,
+          changes: rt.describeChanges(squadBefore, squadAfter, flagsBefore, r.flags, launch.lead),
+          commendations: storyChapterCommendsRef.current.map((c) => ({ name: c.name, description: c.description, rarity: c.rarity })),
+          next,
+          ending: isFinal && endingKey ? rt.endingFor(endingKey, squadAfter, launch.lead) : null,
+          replay: launch.replay === true,
+          freePlayUnlocked: storyStore.get().freePlay,
+          guest: !isAuthenticated,
+          fates: isFinal ? rt.epilogueFates(squadAfter, r.flags, launch.lead) : undefined,
+        });
+        // The end screen lists this chapter's commendations itself; their toasts
+        // would only stack over the squad grid, so retire them (exit-animated).
+        // Same for queued "Objective complete" banners (skipping the outro right
+        // after a boss leaves them mid-queue) and any power banner.
+        setAchievementQueue((prev) => prev.filter((a) => !a.id.startsWith('story-')));
+        setTopBanners((prev) => prev.filter((b) => !b.id.startsWith('story-')));
+        setPowerBanner(null);
+        // A finished chapter counts as a Solo run for the account.
+        if (isAuthenticated) {
+          void submitSoloRun({ score: r.score, wave: r.wave, kills: r.kills, difficulty: launch.difficulty }).catch(() => {});
+        }
+      },
+    };
+  }, [isAuthenticated, submitSoloRun]);
+
   const restartGame = () => {
+    if (storyActive && gameMode === 'classic') { retryStoryChapter(); return; }
     // ── Multiplayer ────────────────────────────────────────────────────────
     // "Play Again" sends every player back to the lobby instead of jumping
     // straight into a new match. The lobby reuses the existing manager so
@@ -21500,7 +23637,7 @@ const ForestSurvivalGame = () => {
   if (inMenuMode) {
     const menuVariant: MenuBackdropVariant =
       showMultiplayerLobby ? 'multiplayer'
-      : showClassicMenu    ? 'classic'
+      : showClassicMenu || showStoryMenu ? 'classic'
       : showTutorialMenu   ? 'tutorial'
       : 'main';
 
@@ -21509,6 +23646,7 @@ const ForestSurvivalGame = () => {
     // so every navigation hop gets the same cinematic enter/exit.
     const menuScreenKey =
       showMultiplayerLobby ? 'multiplayer'
+      : showStoryMenu      ? 'story'
       : showClassicMenu    ? 'classic'
       : showTutorialMenu   ? 'tutorial'
       : runModifierPickerOptions ? 'modifier'
@@ -21517,7 +23655,8 @@ const ForestSurvivalGame = () => {
     // enter from the right; shallower = back, enter from the left).
     const menuScreenDepth =
       menuScreenKey === 'main' ? 0
-      : menuScreenKey === 'modifier' ? 2
+      : menuScreenKey === 'modifier' ? 3
+      : menuScreenKey === 'classic' ? 2
       : 1;
 
     return (
@@ -21582,11 +23721,34 @@ const ForestSurvivalGame = () => {
         </div>
 
         <MenuTransition menuKey={menuScreenKey} depth={menuScreenDepth}>
-          {gameMode === 'none' && !showClassicMenu && !showTutorialMenu && !showMultiplayerLobby && (
+          {gameMode === 'none' && !showClassicMenu && !showStoryMenu && !showTutorialMenu && !showMultiplayerLobby && (
             <MainMenu onClassicMode={handleModeSelection} onMultiplayerMode={handleMultiplayerMode} onTutorialMode={handleTutorialMode} onSkillTree={() => setShowSkillTree(true)} t={t} />
           )}
+          {showStoryMenu && (
+            <Suspense fallback={null}>
+            <StoryMenu
+              isAuthenticated={isAuthenticated}
+              selectedCharacter={selectedCharacter}
+              onSelectCharacter={setSelectedCharacter}
+              onStart={(launch) => startStoryLaunch(launch, false)}
+              onFreePlay={() => { setShowStoryMenu(false); setClassicFromStory(true); setShowClassicMenu(true); }}
+              onBack={() => { setShowStoryMenu(false); setGameMode('none'); }}
+            />
+            </Suspense>
+          )}
           {showClassicMenu && (
-            <ClassicMenu onStartGame={handleClassicGameStart} onBack={() => { setShowClassicMenu(false); setGameMode('none'); }} selectedCharacter={selectedCharacter} onSelectCharacter={setSelectedCharacter} t={t} />
+            <ClassicMenu
+              onStartGame={handleClassicGameStart}
+              onBack={() => {
+                setShowClassicMenu(false);
+                if (classicFromStory) setShowStoryMenu(true);
+                else setGameMode('none');
+              }}
+              onStory={() => { setShowClassicMenu(false); setShowStoryMenu(true); }}
+              selectedCharacter={selectedCharacter}
+              onSelectCharacter={setSelectedCharacter}
+              t={t}
+            />
           )}
           {runModifierPickerOptions && !showClassicMenu && !gameStarted && (
             <RunModifierPicker
@@ -21834,7 +23996,7 @@ const ForestSurvivalGame = () => {
       </div>
       )}
 
-      {!photoMode && (
+      {!photoMode && !storyLetterbox && (
       <div className="absolute inset-0 pointer-events-none" style={{ zIndex: 10 }}>
         <HUD
           health={gameState.health}
@@ -21843,38 +24005,32 @@ const ForestSurvivalGame = () => {
           maxAmmo={gameState.maxAmmo}
           reserveAmmo={gameState.reserveAmmo}
           reserveUnlimited={gameState.reserveUnlimited}
-          dryWeapons={gameState.dryWeapons}
           enemiesKilled={gameState.enemiesKilled}
           score={gameState.score}
           wave={gameState.wave}
-          weaponName={WEAPONS[gameState.currentWeapon].name}
-          unlockedWeapons={gameState.unlockedWeapons}
           currentWeapon={gameState.currentWeapon}
           hideStatsPanel={gameMode === 'multiplayer'}
           unlimitedHealth={gameMode === 'tutorial'}
-          hideWave={gameMode === 'tutorial'}
+          hideWave={gameMode === 'tutorial' || storyActive}
           abilities={abilityHud}
           staminaRatio={staminaRatio}
           staminaExhausted={staminaExhaustedUI}
           unlimitedStamina={gameMode === 'tutorial'}
           isTouch={isTouch}
           weaponMastery={gameState.weaponMastery}
-          weaponUnlockMult={gameState.weaponUnlockMult}
           waveEvent={waveEventUI}
         />
       </div>
       )}
 
-      {/* Throwable quick-select wheel (held next-throwable key). */}
+      {/* Combat wheel — guns + tactical gear (held wheel key). */}
       <AnimatePresence>
-        {throwWheel && !photoMode && (
-          <ThrowableWheel
-            key="throw-wheel"
-            hover={throwWheel.hover}
-            selected={throwWheel.selected}
-            counts={throwWheel.counts}
-            unlimited={throwWheel.unlimited}
-            keyLabel={hudKeyLabel(keyBindingsRef.current.cycleGrenade)}
+        {combatWheel && !photoMode && (
+          <CombatWheel
+            key="combat-wheel"
+            state={combatWheel}
+            keyLabel={hudKeyLabel(keyBindingsRef.current.weaponWheel)}
+            cycleLabel={hudKeyLabel(keyBindingsRef.current.cycleThrowable)}
           />
         )}
       </AnimatePresence>
@@ -21883,9 +24039,8 @@ const ForestSurvivalGame = () => {
           play. The joystick/look-surface write into the touchControls bridge;
           fire + action buttons dispatch synthetic mouse/keyboard events so the
           existing desktop handlers do all the work. */}
-      {isTouch && gameStarted && !isPaused && !gameState.isGameOver && !photoMode && (
+      {isTouch && gameStarted && !isPaused && !gameState.isGameOver && !photoMode && !storyLetterbox && !storyChapterEnd && (
         <TouchControls
-          unlockedWeapons={gameState.unlockedWeapons}
           currentWeapon={gameState.currentWeapon}
           abilities={abilityHud}
           reloadDuration={reloadDurationUI}
@@ -21940,6 +24095,7 @@ const ForestSurvivalGame = () => {
           drops below it via its fpsVisible prop so the two never overlap. */}
       {userSettings.showFPS && gameStarted && !photoMode && (
         <div
+          data-hud="fps"
           className="absolute top-2 left-1/2 transform -translate-x-1/2 z-20 select-none"
           style={{ pointerEvents: 'none' }}
         >
@@ -22000,7 +24156,7 @@ const ForestSurvivalGame = () => {
             </div>
           )}
         </AnimatePresence>
-        {!gameState.isGameOver && !isPaused && userSettings.showCrosshair && (
+        {!gameState.isGameOver && !isPaused && userSettings.showCrosshair && !storyLetterbox && !storyDriving && (
           <div
             ref={crosshairRef}
             className="absolute top-1/2 left-1/2"
@@ -22158,24 +24314,40 @@ const ForestSurvivalGame = () => {
           powerUpMessageKey={powerUpMeta.key}
           powerUpMessageTone={powerUpMeta.tone}
           t={t}
+          isTouch={isTouch}
         />
+
+        {/* Power activation — compact, under the big banner lane, instant. */}
+        <AnimatePresence>
+          {powerBanner && !photoMode && (
+            <TopBanner
+              key={powerBanner.id}
+              item={powerBanner}
+              compact
+              slot="power"
+              onDone={() => setPowerBanner(null)}
+            />
+          )}
+        </AnimatePresence>
+
+        {/* Big top banner (weapon unlocks, mystery-box guns …), one at a time. */}
+        <AnimatePresence>
+          {topBanners[0] && !photoMode && (
+            <TopBanner
+              key={topBanners[0].id}
+              item={topBanners[0]}
+              compact={isTouch}
+              onDone={() => setTopBanners((q) => q.slice(1))}
+            />
+          )}
+        </AnimatePresence>
 
         {/* Active Run-Modifier badge — discreet rose chip that lives
             top-centre under the FPS pill, so the player has a constant
             visual reminder of the mutator they're playing under. Hidden in
             multiplayer (no per-run modifiers there). */}
         {gameMode === 'classic' && activeRunModifierRef.current && !gameState.isGameOver && (
-          <div
-            className="pointer-events-none absolute left-1/2 z-30 -translate-x-1/2"
-            style={{ top: userSettings.showFPS ? 38 : 6 }}
-          >
-            <div className="flex items-center gap-2 rounded-lg border border-rose-400/40 bg-rose-950/75 px-3 py-1">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-300" />
-              <span className="text-[10px] font-bold uppercase tracking-[0.18em] text-rose-200">
-                {activeRunModifierRef.current.name} · ×{activeRunModifierRef.current.scoreMult.toFixed(2)}
-              </span>
-            </div>
-          </div>
+          <RunModifierChip name={activeRunModifierRef.current.name} scoreMult={activeRunModifierRef.current.scoreMult} />
         )}
 
         {/* Active Wave Perks chip — Each picked perk gets a thin rounded pill.
@@ -22184,44 +24356,9 @@ const ForestSurvivalGame = () => {
             HUD and the joystick zone, capped so it never grows into the
             joystick. Hidden when no perks are picked yet. Solo / Tutorial show
             it (perks are run-scoped; MP has none). */}
-        {gameMode !== 'multiplayer' && activeRunPerks.length > 0 && !gameState.isGameOver && (() => {
-          // On touch keep the band short — cap to 3 pills + a "+N" overflow.
-          const TOUCH_CAP = 3;
-          const visiblePerks = isTouch ? activeRunPerks.slice(0, TOUCH_CAP) : activeRunPerks;
-          const overflow = isTouch ? activeRunPerks.length - visiblePerks.length : 0;
-          return (
-            <div
-              className={`pointer-events-none absolute z-30 flex gap-1 ${isTouch ? 'flex-row flex-wrap items-center max-w-[58vw]' : 'flex-col'}`}
-              style={isTouch ? { left: 8, top: 72 } : { left: 16, top: 184 }}
-            >
-              <p className={`hud-label ${isTouch ? 'mr-0.5' : 'mb-1'}`} style={{ fontSize: 8.5 }}>
-                Run Perks{isTouch ? '' : ` · ${activeRunPerks.length}`}
-              </p>
-              {visiblePerks.map((id, idx) => {
-                const perk = WAVE_PERKS[id];
-                if (!perk) return null;
-                const PerkIcon = PERK_ICON[id];
-                const c = PERK_RARITY[perk.rarity].color;
-                return (
-                  <span
-                    key={`${id}-${idx}`}
-                    className="relative flex items-center gap-1.5 py-[3px] pl-2 pr-2"
-                    style={{ borderRadius: '7px 2px', background: 'rgba(5,9,8,0.62)' }}
-                  >
-                    <span className="absolute bottom-[3px] left-0 top-[3px] w-[2px]" style={{ background: c }} />
-                    <PerkIcon className="h-3 w-3 flex-shrink-0" style={{ color: c }} strokeWidth={2.3} />
-                    <span className="hud-label" style={{ fontSize: 9, letterSpacing: '0.12em', color: 'var(--hud-ink)' }}>{perk.name}</span>
-                  </span>
-                );
-              })}
-              {overflow > 0 && (
-                <span className="hud-label px-1.5 py-[3px]" style={{ fontSize: 9, borderRadius: '7px 2px', background: 'rgba(5,9,8,0.62)' }}>
-                  +{overflow}
-                </span>
-              )}
-            </div>
-                );
-        })()}
+        {gameMode !== 'multiplayer' && activeRunPerks.length > 0 && !gameState.isGameOver && (
+          <RunPerksList perks={activeRunPerks} isTouch={isTouch} />
+        )}
       </div>
       )}
 
@@ -22270,12 +24407,12 @@ const ForestSurvivalGame = () => {
           removed rather than kept in two places. Touch uses a right-edge
           toggle instead (no room for a docked stack). Press M (or the
           on-screen button) to expand. Hidden while paused. */}
-      {gameStarted && !gameState.isGameOver && !isPaused && !photoMode
+      {gameStarted && !gameState.isGameOver && !isPaused && !photoMode && !storyLetterbox && !storyChapterEnd
         && (gameMode === 'classic' || gameMode === 'tutorial') && (
         isTouch
           ? <Minimap isTouch soloMode />
           : (
-            <div className="pointer-events-none absolute right-7 top-[132px] z-[12] flex w-44 flex-col gap-2">
+            <div data-hud="minimap" className="pointer-events-none absolute right-7 top-[132px] z-[12] flex w-44 flex-col gap-2">
               <Minimap soloMode />
             </div>
           )
@@ -22322,6 +24459,10 @@ const ForestSurvivalGame = () => {
                the top-centre safe lane and centres its entries. Desktop MP
                keeps the default high right position. */
             isTouch={isTouch}
+            // Touch + desktop multiplayer dock in the left HUD lane (under the
+            // HUD card / achievement cards): the touch bottom-centre belongs to
+            // the thumbs, and the desktop MP right side to the scoreboard.
+            lane={isTouch || gameMode === 'multiplayer'}
             anchorClass={
               isTouch
                 ? 'bottom-16 left-1/2 -translate-x-1/2 items-center'
@@ -22330,7 +24471,9 @@ const ForestSurvivalGame = () => {
                   // bottom edge. 416px leaves real breathing room so a feed
                   // entry can never touch the tactical map again.
                   ? 'top-[416px] right-4'
-                  : 'top-36 right-4'
+                  // MP: the scoreboard column owns right-4 → 280px wide; the
+                  // feed docks just left of it.
+                  : 'top-4 right-[308px]'
             }
           />
           <ComboDisplay
@@ -22358,6 +24501,8 @@ const ForestSurvivalGame = () => {
             onPhotoMode={enterPhotoMode}
             showPhotoMode={gameMode === 'classic' && isAuthenticated && !isTouch}
             isTouch={isTouch}
+            story={storyActive ? storyPauseInfo : undefined}
+            onRestartCheckpoint={storyActive ? retryStoryChapter : undefined}
             onResume={() => {
               // Mirror the desktop Esc-to-resume: the loop's local `paused`
               // only flips inside the keydown handler, so dispatch a synthetic
@@ -22410,8 +24555,42 @@ const ForestSurvivalGame = () => {
             wave={gameState.wave}
             onRestart={restartGame}
             onMainMenu={returnToMenu}
+            story={storyActive && storyLaunchRef.current ? {
+              chapter: `Chapter ${storyLaunchRef.current.chapter.number} · ${storyLaunchRef.current.chapter.title}`,
+              checkpoint: (storyLaunchRef.current.replay
+                ? storyReplayCpRef.current?.label
+                : storyStore.slot(storyLaunchRef.current.slot)?.cpLabel) ?? 'Chapter start',
+              reason: storyFailReason ?? undefined,
+            } : undefined}
           />
         </div>
+      )}
+
+      {/* STORY — objective, radio, cutscenes, choices, prompts, waypoint. */}
+      {gameStarted && storyActive && !photoMode && !gameState.isGameOver && !storyChapterEnd && (
+        <Suspense fallback={null}>
+        <StoryOverlay
+          hud={storyHudRef}
+          objective={storyObjective}
+          line={storyLine}
+          title={storyTitle}
+          letterbox={storyLetterbox}
+          choice={storyChoice}
+          prompt={storyPrompt}
+          driving={storyDriving}
+          squad={storySquadIds}
+          isTouch={isTouch}
+          onAdvance={() => storyDirectorRef.current?.advance()}
+          onSkip={() => storyDirectorRef.current?.skip()}
+          onChoose={(id, team) => storyDirectorRef.current?.choose(id, team)}
+          onAction={(down) => storyTouchActionRef.current?.(down)}
+        />
+        </Suspense>
+      )}
+      {gameStarted && storyChapterEnd && (
+        <Suspense fallback={null}>
+          <StoryChapterEnd info={storyChapterEnd} onContinue={continueStory} onMenu={returnToMenu} />
+        </Suspense>
       )}
 
       {/* Boss health bar — mounted for the whole run; it renders nothing until

@@ -36,6 +36,10 @@ interface SpireParts {
   yOffset: number;
   /** Per-spire phase so the network's beacons never blink in unison. */
   phase: number;
+  /** Shut down by the story (field off, dish still, holograms dark). */
+  silenced?: boolean;
+  /** Story: field suppressed while its console is being worked (visuals unchanged). */
+  damped?: boolean;
 }
 
 /** Bakes a transformed copy of a primitive into a merge list. */
@@ -405,11 +409,45 @@ export class UplinkNetwork {
     const r = this.fieldRadius;
     for (let i = 0; i < this.spires.length; i++) {
       const s = this.spires[i];
+      if (s.silenced || s.damped) continue;
       const dx = x - s.x, dz = z - s.z;
       const d2 = dx * dx + dz * dz;
       if (d2 >= r * r) continue;
       const f = 1 - Math.sqrt(d2) / r;
       if (f > best) best = f;
+    }
+    return best;
+  }
+
+  /**
+   * Story: shut one spire down for good. Its radiation field stops counting
+   * (fieldFactorAt skips it), the boundary wall and holograms go dark and the
+   * dish stops turning. Nothing is removed from the scene, so no program or
+   * collider changes.
+   */
+  silence(index: number): void {
+    const s = this.spires[index];
+    if (!s || s.silenced) return;
+    s.silenced = true;
+    s.fieldWall.visible = false;
+    s.holoRingA.visible = false;
+    s.holoRingB.visible = false;
+  }
+
+  /** Story: suppress (or restore) one spire's radiation field. */
+  damp(index: number, on: boolean): void {
+    const s = this.spires[index];
+    if (s) s.damped = on;
+  }
+
+  /** Index of the spire nearest (x, z), or -1 with no spires placed. */
+  nearestSpireIndex(x: number, z: number): number {
+    let best = -1;
+    let bestD = Infinity;
+    for (let i = 0; i < this.spires.length; i++) {
+      const s = this.spires[i];
+      const d = (x - s.x) * (x - s.x) + (z - s.z) * (z - s.z);
+      if (d < bestD) { bestD = d; best = i; }
     }
     return best;
   }
@@ -450,7 +488,7 @@ export class UplinkNetwork {
 
     for (let i = 0; i < this.spires.length; i++) {
       const s = this.spires[i];
-      s.dishPivot.rotation.y += delta * (0.16 + surge * 1.3);
+      if (!s.silenced) s.dishPivot.rotation.y += delta * (0.16 + surge * 1.3);
       s.subDish.rotation.y += delta * 0.05;
       s.holoRingA.rotation.z += delta * 0.45;
       s.holoRingB.rotation.z -= delta * 0.65;

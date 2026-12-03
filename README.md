@@ -124,7 +124,7 @@ Every map hides several derelict relay spires still broadcasting a dead satellit
 | C | Crouch |
 | Q | Active Ability |
 | R | Reload |
-| 1–8 / Scroll | Switch weapon |
+| Hold T / Tap T | Weapon wheel (scroll or RMB for the Tactical side) / swap to last gun |
 | E | Use power-up |
 | F | Inspect weapon |
 | M | Tactical map |

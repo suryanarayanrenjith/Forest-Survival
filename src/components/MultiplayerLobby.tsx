@@ -12,7 +12,7 @@ import UserAvatar from './UserAvatar';
 import PlayerStatsModal from './PlayerStatsModal';
 import { computeRank, legacySoloRankXp, RANK_TIERS } from '../utils/rankSystem';
 import { MultiplayerManager, type ModelClassId, type NetworkMessage } from '../utils/MultiplayerManager';
-import type { PlayerData } from '../utils/MultiplayerManager';
+import type { PlayerData, MatchMode } from '../utils/MultiplayerManager';
 
 function popcount(value: number): number {
   let count = 0;
@@ -54,7 +54,7 @@ export type MpTimeOfDay = 'auto' | 'day' | 'night';
 interface MultiplayerLobbyProps {
   onStartGame: (
     manager: MultiplayerManager,
-    gameMode: 'coop' | 'survival',
+    gameMode: MatchMode,
     timeLimit?: number,
     map?: MapType,
     difficulty?: MpDifficulty,
@@ -334,7 +334,7 @@ const MultiplayerLobby = ({ onStartGame, onBack, existingManager = null }: Multi
   const [isConnecting, setIsConnecting] = useState(false);
   const [error, setError] = useState('');
   const [connectedPlayers, setConnectedPlayers] = useState<PlayerData[]>([]);
-  const [gameMode, setGameMode] = useState<'coop' | 'survival'>('coop');
+  const [gameMode, setGameMode] = useState<MatchMode>('coop');
   const [difficulty, setDifficulty] = useState<MpDifficulty>('medium');
   const [timeOfDay, setTimeOfDay] = useState<MpTimeOfDay>('auto');
   const [timeLimit, setTimeLimit] = useState<number>(300);
@@ -942,8 +942,8 @@ const MultiplayerLobby = ({ onStartGame, onBack, existingManager = null }: Multi
 
               <div>
                 <label className="font-hud block text-[10px] font-semibold tracking-[0.18em] text-white/45 uppercase mb-1.5">Mode</label>
-                <div className="grid grid-cols-2 gap-2">
-                  {([['coop', 'Co-op Survival'], ['survival', 'Last Man Standing']] as const).map(([val, label]) => (
+                <div className="grid grid-cols-3 gap-2">
+                  {([['coop', 'Co-op'], ['survival', 'Last Man Standing'], ['deathmatch', 'Deathmatch']] as const).map(([val, label]) => (
                     <button
                       key={val}
                       onClick={() => setGameMode(val)}
@@ -957,6 +957,13 @@ const MultiplayerLobby = ({ onStartGame, onBack, existingManager = null }: Multi
                     </button>
                   ))}
                 </div>
+                <p className="font-hud mt-1.5 text-[11px] leading-snug text-white/45">
+                  {gameMode === 'coop'
+                    ? 'Squad up against the robot waves. Share the fight, scavenge ammo, survive.'
+                    : gameMode === 'survival'
+                      ? 'Robot waves, no respawns. Most eliminations among the last ones standing wins.'
+                      : 'Free-for-all PvP — no robots. Every gun starts empty: scavenge ammo, respawn, first to 20 eliminations wins.'}
+                </p>
               </div>
 
               {/* Difficulty */}

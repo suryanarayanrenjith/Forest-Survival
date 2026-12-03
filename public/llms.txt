@@ -4,27 +4,31 @@
 
 Forest Survival is an on-foot FPS against machines — not a survival-crafting game, and
 not a mech game. The enemies are robots: metal, sparks, dents and EMP. It runs entirely
-client-side on WebGL2 via hand-written Three.js, with peer-to-peer co-op for up to eight
-players. Built solo by Surya and released under the MIT licence.
+client-side on WebGL2 via hand-written Three.js, with peer-to-peer co-op and Deathmatch
+PvP for up to eight players. Built solo by Surya and released under the MIT licence.
 
 Key facts: 8 maps (8 distinct biomes) · 8 weapons · 7 throwables · 8 character classes · 10 robot enemy
 archetypes · 34 roguelike wave perks · 31 achievements · 71 daily challenges · 4
-difficulties (Easy, Medium, Hard, Adaptive) · up to 8-player P2P co-op · endless waves,
-no win condition · plays on desktop, phone and tablet · free, MIT licensed, no ads and no
+difficulties (Easy, Medium, Hard, Adaptive) · up to 8-player P2P co-op and Deathmatch PvP ·
+a twelve-chapter story campaign (The Long Signal) with three endings, then endless-wave Free Play · endless seeded world with scavenger sites · finite ammo · plays on desktop, phone and tablet · free, MIT licensed, no ads and no
 in-app purchases.
 
 ## Pages
 
 - [Play Forest Survival](https://forestsurvival.live/): The game itself. Runs in the browser; requires JavaScript and WebGL2.
 - [Guide](https://forestsurvival.live/guide): Hub page linking every topic below, with a primer on each.
-- [How to play](https://forestsurvival.live/how-to-play): Keyboard, mouse and touch controls, the wave loop, active reload, difficulty modes and tips.
+- [How to play](https://forestsurvival.live/how-to-play): Keyboard, mouse and touch controls, the wave loop, ammo and scavenging, active reload, difficulty modes and tips.
+- [Controls](https://forestsurvival.live/controls): Every default key, the hold-T weapon wheel, throwing, the touch buttons, the button layout editor and rebinding.
 - [Weapons](https://forestsurvival.live/weapons): All 8 weapons and 7 throwables with stats, and how unlock scores scale with difficulty.
 - [Character classes](https://forestsurvival.live/characters): All 8 classes with their signature abilities, cooldowns and passives.
 - [Robot enemies](https://forestsurvival.live/enemies): All 10 robot archetypes, Ranged Sentinel turrets, Crowned Elite mini-bosses, the Overlord and the Revenant.
 - [Maps](https://forestsurvival.live/maps): All 8 biome maps, terrain hazards, weather and the ARK-07 relay spires.
-- [Multiplayer](https://forestsurvival.live/multiplayer): How peer-to-peer co-op works, the two modes, and what differs from solo.
+- [Multiplayer](https://forestsurvival.live/multiplayer): How peer-to-peer multiplayer works, the three modes (Co-op Survival, Last Man Standing, Deathmatch PvP), and what differs from solo.
+- [Mobile](https://forestsurvival.live/mobile): Playing on phones and tablets: touch controls, FIRE auto-aim, home-screen full screen, performance and touch-only achievements.
+- [System requirements](https://forestsurvival.live/system-requirements): Browser and GPU requirements, the five graphics presets, how the auto-detect benchmark works, and the integrated-graphics laptop fix.
 - [FAQ](https://forestsurvival.live/faq): Is it free, does it need a download or account, does it run on phones and Chromebooks.
 - [About](https://forestsurvival.live/about): The tech stack, the engineering behind it, and licensing.
+- [Updates](https://forestsurvival.live/updates): Patch notes, newest first.
 - [Trailer](https://forestsurvival.live/trailer): The 57-second official trailer.
 
 ## Optional

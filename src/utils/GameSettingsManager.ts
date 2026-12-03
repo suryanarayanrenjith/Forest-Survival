@@ -276,12 +276,15 @@ export function parseGraphics(raw: unknown, legacyQuality?: unknown): GraphicsSe
 // Every action here is read by the game loop (see App.tsx). The stored value is
 // a KeyboardEvent.code (e.g. 'KeyW', 'Space', 'ShiftLeft') so bindings are
 // layout-independent and survive a JSON round-trip to Convex. Mouse look/fire,
-// the weapon-select digits (1–7), the arrow-key movement fallback and Escape
-// (pause) are intentionally NOT rebindable and stay fixed.
+// the arrow-key movement fallback and Escape (pause) are intentionally NOT
+// rebindable and stay fixed.
+//
+// Weapons are switched on the COMBAT WHEEL (`weaponWheel`, hold T): there are
+// no weapon-slot digits any more, so 1–9 are free to bind to anything.
 export type GameAction =
   | 'moveForward' | 'moveBackward' | 'moveLeft' | 'moveRight'
   | 'jump' | 'sprint' | 'crouch' | 'dash' | 'melee' | 'reload' | 'usePower' | 'toggleMap' | 'inspect'
-  | 'grenade' | 'cycleGrenade' | 'prevThrowable';
+  | 'grenade' | 'weaponWheel' | 'cycleThrowable';
 
 export type KeyBindings = Record<GameAction, string>;
 
@@ -300,17 +303,28 @@ export const defaultKeyBindings: KeyBindings = {
   toggleMap: 'KeyM',
   inspect: 'KeyF',
   grenade: 'KeyG',
-  cycleGrenade: 'KeyT',
-  prevThrowable: 'KeyB',
+  // Hold: the combat wheel (weapons page; scroll / RMB / cycleThrowable flips
+  // to tactical gear). Tap: swap back to the last gun.
+  weaponWheel: 'KeyT',
+  cycleThrowable: 'KeyB',
 };
 
 // Codes that may never be assigned to a rebindable action — they're owned by
-// fixed systems (pause, weapon switching, the arrow-key movement fallback).
+// fixed systems (pause, the arrow-key movement fallback).
 export const RESERVED_KEY_CODES: ReadonlySet<string> = new Set([
   'Escape', 'Tab',
-  'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8',
   'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
 ]);
+
+/**
+ * Saved sets from before the combat wheel: the old "next throwable (hold:
+ * wheel)" key IS the wheel key now, and the old "previous throwable" key is
+ * the one cycle key. Anything else unknown is dropped.
+ */
+const LEGACY_ACTIONS: Record<string, GameAction> = {
+  cycleGrenade: 'weaponWheel',
+  prevThrowable: 'cycleThrowable',
+};
 
 /** Free keys handed to a NEW action whose default is already taken. */
 const FALLBACK_CODES = ['KeyG', 'KeyT', 'KeyB', 'KeyX', 'KeyZ', 'KeyH', 'KeyY', 'KeyN', 'KeyJ', 'KeyK', 'KeyL', 'KeyU', 'KeyI', 'KeyO', 'KeyP'];
@@ -323,9 +337,21 @@ const FALLBACK_CODES = ['KeyG', 'KeyT', 'KeyB', 'KeyX', 'KeyZ', 'KeyH', 'KeyY', 
  *  rebound something else onto that key; then it falls back to the first free
  *  key, so an update can never silently make two actions share a key. */
 export function normalizeKeyBindings(partial?: Partial<KeyBindings> | null): KeyBindings {
-  const p = partial ?? {};
-  const out = { ...defaultKeyBindings, ...p } as KeyBindings;
   const actions = Object.keys(defaultKeyBindings) as GameAction[];
+  const raw = (partial ?? {}) as Record<string, unknown>;
+  const p: Partial<KeyBindings> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v !== 'string' || !v) continue;
+    if ((actions as string[]).includes(k)) p[k as GameAction] = v;
+  }
+  for (const [old, now] of Object.entries(LEGACY_ACTIONS)) {
+    const v = raw[old];
+    if (typeof v === 'string' && v && p[now] === undefined) p[now] = v;
+  }
+  // A stored digit used to be reserved for weapon slots; a code still in the
+  // reserved set (or a duplicate) falls back to the default below.
+  for (const a of actions) if (p[a] !== undefined && RESERVED_KEY_CODES.has(p[a] as string)) delete p[a];
+  const out = { ...defaultKeyBindings, ...p } as KeyBindings;
   for (const a of actions) {
     if (p[a] !== undefined) continue; // explicitly stored → the player's choice
     const clash = actions.some((o) => o !== a && out[o] === out[a] && (p[o] !== undefined || actions.indexOf(o) < actions.indexOf(a)));

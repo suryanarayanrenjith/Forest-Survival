@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { BAKED_NOISE_GLSL, getNoiseGradientTexture, getNoiseTexture } from './NoiseTextures';
 import { injectWeatherCoat, coatKey } from './WeatherCoat';
+import { coniferLayer, foliageClump, mound, organicRock, organicTrunk } from './PropGeometry';
 import type { TerrainObject } from '../types/game';
 
 export type BiomeType = 'forest' | 'volcanic' | 'tundra' | 'desert' | 'swamp' | 'military' | 'ruins' | 'twilight';
@@ -13,8 +14,9 @@ export type BiomeType = 'forest' | 'volcanic' | 'tundra' | 'desert' | 'swamp' | 
 // fills read as plasticky and uniform up close. This injects a SUBTLE, purely
 // ALBEDO-domain weathering pass (macro tonal blotches + cavity darkening + fine
 // micro-grit) so every solid surface gains material "tooth" and grounded depth
-// while the palette, faceting and shadows stay byte-identical (no normal or
-// vertex changes → the instanced depth/shadow material is untouched).
+// while the palette, silhouettes and shadows stay identical (no vertex
+// changes → the instanced depth/shadow material is untouched). A derivative
+// bump (PROP_DETAIL_NORMAL_BODY) turns the same height field into lit relief.
 //
 // It is keyed to WORLD space (so detail doesn't swim as instances stream) and
 // fwidth-antialiased + distance-faded so it never shimmers and costs nothing in
@@ -46,6 +48,9 @@ const PROP_DETAIL_FRAG_HEAD = /* glsl */ `
   float pdFbm( vec2 p ) { return bnFbmG( p ); }
 `;
 const PROP_DETAIL_FRAG_BODY = /* glsl */ `
+  // Relief height (metres) for the bump pass that runs once the normal exists
+  // (PROP_DETAIL_NORMAL_BODY). Declared outside the block so it survives it.
+  float pdH = 0.0;
   {
     vec3 pdBase = diffuseColor.rgb;
     vec2 pdWP = vPropWP.xz;
@@ -68,6 +73,12 @@ const PROP_DETAIL_FRAG_BODY = /* glsl */ `
     // Micro grit — fine grain, antialiased so it resolves flat in the distance.
     float pdGrit = pdNoise( pdWPv * 3.1 * uPropDetailFreq );
     diffuseColor.rgb *= 1.0 + ( pdGrit - 0.5 ) * 0.15 * pdMicro;
+    // Relief: hand-sized knobs + the cavity field + fine grit, as a height
+    // field — creases sit IN the cavities so light and albedo agree. Faded with
+    // distance (derivatives alias in the far field) and by the tier strength.
+    float pdRel = bnFbmA( pdWPv * 1.7 * uPropDetailFreq + 4.0 );
+    pdH = ( ( pdRel - 0.5 ) * 0.16 + ( pdCav - 0.5 ) * 0.18 + ( pdGrit - 0.5 ) * 0.035 * pdMicro )
+        * uPropDetailStr * ( 1.0 - smoothstep( 25.0, 90.0, length( vViewPosition ) ) );
     // GROUND-CONTACT OCCLUSION — darken the band where the prop meets the
     // terrain (world y 0 → ~1.3m) so every trunk/rock/wall reads as SEATED in
     // the ground with a soft contact shadow instead of pasted onto it. This is
@@ -80,6 +91,22 @@ const PROP_DETAIL_FRAG_BODY = /* glsl */ `
     diffuseColor.rgb = mix( pdBase, diffuseColor.rgb, uPropDetailStr );
     // Rain-soaked: wet bark / stone darkens (the gloss is in roughness below).
     diffuseColor.rgb *= 1.0 - uPropWet * 0.26;
+  }
+`;
+
+// Bump from the relief height field via screen-space derivatives (Mikkelsen's
+// surface-gradient method, unnormalised so the relief keeps its world scale at
+// any distance). No tangents, no UVs, no texture — every pooled prop gets real
+// light-catching stone grain, bark knots and concrete pitting for ~10 ALU.
+const PROP_DETAIL_NORMAL_BODY = /* glsl */ `
+  {
+    vec3 pdSx = dFdx( -vViewPosition );
+    vec3 pdSy = dFdy( -vViewPosition );
+    vec3 pdR1 = cross( pdSy, normal );
+    vec3 pdR2 = cross( normal, pdSx );
+    float pdDet = dot( pdSx, pdR1 ) * faceDirection;
+    vec3 pdGrad = sign( pdDet ) * ( dFdx( pdH ) * pdR1 + dFdy( pdH ) * pdR2 );
+    normal = normalize( abs( pdDet ) * normal - pdGrad );
   }
 `;
 
@@ -261,6 +288,7 @@ function hashStdMatOpts(o: StdMatOpts): string {
     o.roughness ?? 1,
     o.metalness ?? 0,
     o.flatShading ? 1 : 0,
+    o.vertexColors ? 1 : 0,
     o.transparent ? 1 : 0,
     o.opacity ?? 1,
     o.side ?? 0,
@@ -411,6 +439,10 @@ export class BiomeSystem {
           '#include <roughnessmap_fragment>',
           '#include <roughnessmap_fragment>\n  roughnessFactor *= 1.0 - uPropWet * 0.5;',
         );
+        frag = frag.replace(
+          '#include <normal_fragment_maps>',
+          `#include <normal_fragment_maps>\n${PROP_DETAIL_NORMAL_BODY}`,
+        );
       }
       if (foliage) {
         frag = frag.replace(
@@ -528,6 +560,59 @@ export class BiomeSystem {
   // CPU + vertex cost entirely.
   private richProps = false;
 
+  // ── Organic prop geometry (PropGeometry.ts) ──────────────────────────────
+  // Trees, rocks, brush and drifts are built from deterministic organic shapes
+  // instead of raw primitives. Each kind exists as a handful of pooled
+  // VARIANTS (per-prop choice = seeded Math.random, so MP clients agree), and
+  // the tessellation follows the graphics tier: 2 = High/Ultra, 1 = Medium,
+  // 0 = Low and below (close to the old primitive triangle counts).
+  private geoTier = 2;
+  private static readonly ROCK_VARIANTS = 4;
+  private static readonly UP = new THREE.Vector3(0, 1, 0);
+  private static readonly _dir = new THREE.Vector3();
+
+  /** Chiselled rock, foot at y = -0.4, horizontal radius 1. Size class sets
+   *  the tessellation: 'block' (stacked strata, rubble, pebbles — 80 tris),
+   *  'rock' (320 on Medium+), 'boulder' (1280 on Medium+). */
+  private rockGeo(variant: number, size: 'block' | 'rock' | 'boulder' = 'rock'): THREE.BufferGeometry {
+    const v = variant % BiomeSystem.ROCK_VARIANTS;
+    const hi = this.geoTier >= 1;
+    const detail = size === 'block' ? 1 : size === 'boulder' ? (hi ? 3 : 2) : (hi ? 2 : 1);
+    return this.geo(`orock:${v}:${detail}`, () => organicRock(v, detail, true));
+  }
+  /** Conifer branch skirt with its radius BAKED in (so wind amplitudes stay
+   *  in metres) — apex +0.5, drooping rim ≈ -0.5..-0.7, scale Y for height. */
+  private coniferGeo(variant: number, radius: number, key: string): THREE.BufferGeometry {
+    const radial = this.geoTier >= 2 ? 12 : this.geoTier === 1 ? 10 : 8;
+    return this.geo(`conifer:${key}:${radial}`, () => coniferLayer(variant, radial).scale(radius, 1, radius));
+  }
+  /** Lobed foliage clump fitted to a unit sphere — 6-8 low-poly lobes
+   *  (~140 tris) on every tier: bushes + crowns number in the thousands, so
+   *  the silhouette comes from the lobe count, never the tessellation. */
+  private clumpGeo(variant: number): THREE.BufferGeometry {
+    return this.geo(`clump:${variant}`, () => foliageClump(variant, 0));
+  }
+  /** Wind-shaped heap, unit radius, base at y = 0. */
+  private moundGeo(variant: number): THREE.BufferGeometry {
+    return this.geo(`mound:${variant}`, () => mound(variant));
+  }
+  /** Bent, bulging, root-flared bark column (height 1, like unitCyl). */
+  private trunkGeo(rTop: number, rBot: number, variant: number, key: string): THREE.BufferGeometry {
+    const radial = this.geoTier >= 2 ? 9 : this.geoTier === 1 ? 8 : 6;
+    return this.geo(`otrunk:${key}:${variant}:${radial}`, () => organicTrunk(rTop, rBot, variant, radial));
+  }
+  /** A pooled primitive carrying a white `color` attribute, for parts that
+   *  share a vertexColors material (a vertex-coloured material on geometry
+   *  WITHOUT the attribute reads (0,0,0) — solid black). */
+  private vcGeo(key: string, factory: () => THREE.BufferGeometry): THREE.BufferGeometry {
+    return this.geo(`vc:${key}`, () => {
+      const g = factory();
+      const n = g.getAttribute('position').count;
+      g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3).fill(1), 3));
+      return g;
+    });
+  }
+
   constructor(_scene: THREE.Scene, detailLevel = 1) {
     this.biomeConfigs = new Map();
     this.initializeBiomes();
@@ -537,6 +622,7 @@ export class BiomeSystem {
     this.propDetailUniforms.uPropDetailStr.value =
       detailLevel >= 1.0 ? 1.0 : detailLevel >= 0.82 ? 0.75 : 0.0;
     this.richProps = detailLevel >= 0.82;
+    this.geoTier = detailLevel >= 1.0 ? 2 : detailLevel >= 0.82 ? 1 : 0;
     // Wind sway + emissive glow pulses are a High/Ultra-only luxury — below
     // that the props stay static and the shader programs stay unchanged.
     this.dynamicFxOn = detailLevel >= 1.0;
@@ -1004,29 +1090,38 @@ varying float vBladeR;
     return this.biomeConfigs.get(biome)!;
   }
 
+  /** Stamp what a bullet hits on this prop (impact debris / sound / mark tint). */
+  private tag(o: TerrainObject, surface: NonNullable<TerrainObject['surface']>): TerrainObject {
+    o.surface = surface;
+    return o;
+  }
+
   createTree(x: number, z: number, biome: BiomeType): TerrainObject {
     switch (biome) {
-      case 'volcanic': return this.createCharredStump(x, z);
-      case 'tundra': return this.createFrozenPine(x, z);
-      case 'desert': return this.createMesaPillar(x, z);
-      case 'swamp': return this.createGnarledTree(x, z);
-      case 'military': return this.createConcreteWall(x, z);
-      case 'ruins': return this.createStoneColumn(x, z);
-      case 'twilight': return this.createTwilightTree(x, z);
-      default: return this.createForestTree(x, z);
+      case 'volcanic': return this.tag(this.createCharredStump(x, z), 'wood');
+      case 'tundra': return this.tag(this.createFrozenPine(x, z), 'wood');
+      case 'desert': return this.tag(this.createMesaPillar(x, z), 'stone');
+      case 'swamp': return this.tag(this.createGnarledTree(x, z), 'wood');
+      // The outpost sits in a pine forest and the ruins are overgrown: real
+      // trees share the slots with the walls / columns (same materials as the
+      // forest pine / swamp crown → no new shader programs).
+      case 'military': return Math.random() < 0.42 ? this.tag(this.createForestTree(x, z), 'wood') : this.tag(this.createConcreteWall(x, z), 'stone');
+      case 'ruins': return Math.random() < 0.45 ? this.tag(this.createBroadleafTree(x, z), 'wood') : this.tag(this.createStoneColumn(x, z), 'stone');
+      case 'twilight': return this.tag(this.createTwilightTree(x, z), 'wood');
+      default: return this.tag(this.createForestTree(x, z), 'wood');
     }
   }
 
   createRock(x: number, z: number, biome: BiomeType): TerrainObject {
     switch (biome) {
-      case 'volcanic': return this.createObsidianShard(x, z);
-      case 'tundra': return this.createIceChunk(x, z);
-      case 'desert': return this.createSandstoneRock(x, z);
-      case 'swamp': return this.createSwampStone(x, z);
-      case 'military': return this.createSandbagPile(x, z);
-      case 'ruins': return this.createStoneDebris(x, z);
-      case 'twilight': return this.createTwilightStone(x, z);
-      default: return this.createForestRock(x, z);
+      case 'military': return this.tag(this.createSandbagPile(x, z), 'soft');
+      case 'volcanic': return this.tag(this.createObsidianShard(x, z), 'stone');
+      case 'tundra': return this.tag(this.createIceChunk(x, z), 'stone');
+      case 'desert': return this.tag(this.createSandstoneRock(x, z), 'stone');
+      case 'swamp': return this.tag(this.createSwampStone(x, z), 'stone');
+      case 'ruins': return this.tag(this.createStoneDebris(x, z), 'stone');
+      case 'twilight': return this.tag(this.createTwilightStone(x, z), 'stone');
+      default: return this.tag(this.createForestRock(x, z), 'stone');
     }
   }
 
@@ -1036,7 +1131,7 @@ varying float vBladeR;
       case 'tundra': return this.createSnowMound(x, z);
       case 'desert': return this.createDeadShrub(x, z);
       case 'swamp': return this.createPoisonMushrooms(x, z);
-      case 'military': return this.createSupplyCrate(x, z);
+      case 'military': return this.tag(this.createSupplyCrate(x, z), 'metal');
       case 'ruins': return this.createVineRubble(x, z);
       case 'twilight': return this.createTwilightWisp(x, z);
       default: return this.createForestBush(x, z);
@@ -1045,22 +1140,45 @@ varying float vBladeR;
 
   createBoulder(x: number, z: number, biome: BiomeType): TerrainObject {
     switch (biome) {
-      case 'volcanic': return this.createVolcanicBoulder(x, z);
-      case 'tundra': return this.createIceWall(x, z);
-      case 'desert': return this.createSandstoneArch(x, z);
-      case 'swamp': return this.createMudMound(x, z);
-      case 'military': return this.createBunker(x, z);
-      case 'ruins': return this.createBrokenWall(x, z);
-      case 'twilight': return this.createTwilightMonolith(x, z);
-      default: return this.createForestBoulder(x, z);
+      case 'swamp': return this.tag(this.createMudMound(x, z), 'soft');
+      case 'volcanic': return this.tag(this.createVolcanicBoulder(x, z), 'stone');
+      case 'tundra': return this.tag(this.createIceWall(x, z), 'stone');
+      case 'desert': return this.tag(this.createSandstoneArch(x, z), 'stone');
+      case 'military': return this.tag(this.createBunker(x, z), 'stone');
+      case 'ruins': return this.tag(this.createBrokenWall(x, z), 'stone');
+      case 'twilight': return this.tag(this.createTwilightMonolith(x, z), 'stone');
+      default: return this.tag(this.createForestBoulder(x, z), 'stone');
     }
+  }
+
+  /**
+   * Scavenger-site set dressing (WorldGen supply caches / outposts), the same
+   * military kit on every map. Site crates are SOLID (the stock crate is a
+   * walk-through decoration) so you take cover behind them, not inside them.
+   */
+  createSitePiece(piece: 'crate' | 'sandbags' | 'barrels' | 'wall' | 'bunker', x: number, z: number, rotY?: number): TerrainObject {
+    let o: TerrainObject;
+    switch (piece) {
+      case 'crate': {
+        const c = this.createSupplyCrate(x, z);
+        o = { ...c, type: 'rock', collidable: true, radius: c.radius * 0.72, height: c.radius };
+        break;
+      }
+      case 'sandbags': o = this.createSandbagPile(x, z); break;
+      case 'barrels': o = this.createBarrelCluster(x, z); break;
+      case 'wall': o = this.createConcreteWall(x, z); break;
+      default: o = this.createBunker(x, z); break;
+    }
+    o.surface = piece === 'sandbags' ? 'soft' : piece === 'crate' || piece === 'barrels' ? 'metal' : 'stone';
+    if (rotY !== undefined) o.mesh.rotation.y = rotY;
+    return o;
   }
 
   createSpecialFeature(x: number, z: number, biome: BiomeType): TerrainObject | null {
     const roll = Math.random();
     switch (biome) {
       case 'forest':
-        if (roll < 0.3) return this.createFallenLog(x, z);
+        if (roll < 0.3) return this.tag(this.createFallenLog(x, z), 'wood');
         if (roll < 0.5) return this.createMushroomCluster(x, z);
         return null;
       case 'volcanic':
@@ -1069,27 +1187,27 @@ varying float vBladeR;
         return null;
       case 'tundra':
         if (roll < 0.3) return this.createFrozenPond(x, z);
-        if (roll < 0.5) return this.createIcicleCluster(x, z);
+        if (roll < 0.5) return this.tag(this.createIcicleCluster(x, z), 'stone');
         return null;
       case 'desert':
-        if (roll < 0.3) return this.createCactus(x, z);
+        if (roll < 0.3) return this.tag(this.createCactus(x, z), 'soft');
         if (roll < 0.5) return this.createSandDune(x, z);
         return null;
       case 'swamp':
         if (roll < 0.35) return this.createToxicPool(x, z);
-        if (roll < 0.5) return this.createHollowLog(x, z);
+        if (roll < 0.5) return this.tag(this.createHollowLog(x, z), 'wood');
         return null;
       case 'military':
-        if (roll < 0.25) return this.createWatchtowerFrame(x, z);
-        if (roll < 0.45) return this.createBarrelCluster(x, z);
+        if (roll < 0.25) return this.tag(this.createWatchtowerFrame(x, z), 'metal');
+        if (roll < 0.45) return this.tag(this.createBarrelCluster(x, z), 'metal');
         return null;
       case 'ruins':
-        if (roll < 0.25) return this.createArchedDoorway(x, z);
-        if (roll < 0.45) return this.createStatue(x, z);
+        if (roll < 0.25) return this.tag(this.createArchedDoorway(x, z), 'stone');
+        if (roll < 0.45) return this.tag(this.createStatue(x, z), 'stone');
         return null;
       case 'twilight':
-        if (roll < 0.32) return this.createTwilightShrine(x, z);
-        if (roll < 0.52) return this.createTwilightFallenLog(x, z);
+        if (roll < 0.32) return this.tag(this.createTwilightShrine(x, z), 'stone');
+        if (roll < 0.52) return this.tag(this.createTwilightFallenLog(x, z), 'wood');
         return null;
       default: return null;
     }
@@ -1114,11 +1232,12 @@ varying float vBladeR;
     }
   }
 
+
   private createForestTree(x: number, z: number): TerrainObject {
     const group = new THREE.Group();
     const height = 8 + Math.random() * 5;
-    const trunkMat = this.mat({ color: 0x4e3523, flatShading: true, roughness: 0.95, metalness: 0.0, emissive: 0x140d06, emissiveIntensity: 0.1 });
-    const trunk = new THREE.Mesh(this.unitCyl(0.34, 0.72, 7, 'forestTrunk'), trunkMat);
+    const trunkMat = this.mat({ color: 0x5a3e2a, vertexColors: true, roughness: 0.95, metalness: 0.0, emissive: 0x140d06, emissiveIntensity: 0.1 });
+    const trunk = new THREE.Mesh(this.trunkGeo(0.3, 0.7, Math.floor(Math.random() * 3), 'forest'), trunkMat);
     trunk.scale.set(1, height, 1);
     trunk.castShadow = true; trunk.receiveShadow = true;
     group.add(trunk);
@@ -1126,7 +1245,7 @@ varying float vBladeR;
     // seat the tree into the humus — real trees never rise from a clean
     // cylinder. Pooled geo + the trunk material → pure instancer batch fill.
     if (this.richProps) {
-      const rootGeo = this.unitCone(0.5, 5, 'rootFlare');
+      const rootGeo = this.vcGeo('rootFlare', () => new THREE.ConeGeometry(0.5, 1, 5));
       const rootCount = 3 + Math.floor(Math.random() * 2);
       for (let i = 0; i < rootCount; i++) {
         const a = (i / rootCount) * Math.PI * 2 + Math.random() * 0.7;
@@ -1138,117 +1257,136 @@ varying float vBladeR;
         group.add(root);
       }
     }
-    // Layered canopy — 4 cones with shared geometry per layer, shared materials per palette color.
+    // Layered crown — 4 drooping branch skirts (jagged tip silhouette, shaded
+    // underside), one pooled geometry + one material per layer.
     const canopyPalette = [0x0e4d1c, 0x166327, 0x1f7c33, 0x32953f];
     const layers = 4;
     for (let i = 0; i < layers; i++) {
       const t = i / (layers - 1);
       const color = canopyPalette[i];
-      const coneRadius = 4.2 - i * 0.85;
-      const coneHeight = 4.4 - i * 0.7;
+      const layerRadius = 4.2 - i * 0.85;
+      const layerHeight = 4.4 - i * 0.7;
       // Wind: the whole crown rolls in the breeze — the signature deep-forest
       // "trees moving in the wind" motion. Same config on every layer + the
-      // per-tree XZ phase keeps the stacked cones swaying as one canopy.
-      const coneMat = this.mat({
-        color, flatShading: true, roughness: 0.62 - t * 0.08, metalness: 0.04,
+      // per-tree XZ phase keeps the stacked skirts swaying as one canopy.
+      const layerMat = this.mat({
+        color, vertexColors: true, roughness: 0.62 - t * 0.08, metalness: 0.04,
         emissive: color, emissiveIntensity: 0.12 + t * 0.10,
       }, { wind: { amp: 0.15, y0: -0.5, y1: 0.5, speed: 0.9 }, foliage: { y0: -0.5, y1: 0.5, translucency: 0.22 } });
-      const cone = new THREE.Mesh(this.unitCone(coneRadius, 7, `forestCanopy${i}`), coneMat);
-      cone.scale.set(1, coneHeight, 1);
-      cone.position.y = height / 2 + 0.3 + i * 2.7;
-      cone.rotation.y = Math.random() * Math.PI;
-      cone.castShadow = true; cone.receiveShadow = true;
-      group.add(cone);
+      const layer = new THREE.Mesh(this.coniferGeo(i, layerRadius, `forest${i}`), layerMat);
+      layer.scale.set(1, layerHeight, 1);
+      layer.position.y = height / 2 + 0.3 + i * 2.7;
+      layer.rotation.y = Math.random() * Math.PI * 2;
+      layer.castShadow = true; layer.receiveShadow = true;
+      group.add(layer);
     }
     group.position.set(x, height / 2, z);
-    // Leaves shed from the underside of the crown's lower cones.
+    // Leaves shed from the underside of the crown's lower layers.
     const canopy = { y0: height - 1.4, y1: height + 4.5, r: 3.4 };
     return { mesh: group, x, z, type: 'tree', collidable: true, radius: 2.5, height: 99, canopy };
   }
 
+
   private createForestRock(x: number, z: number): TerrainObject {
     const size = 0.8 + Math.random() * 1.5;
-    const rockMat = this.mat({ color: 0x5a6a5a, flatShading: true, roughness: 0.68, metalness: 0.10, emissive: 0x2a3a2a, emissiveIntensity: 0.06 });
-    const rock = new THREE.Mesh(this.unitDodec(0), rockMat);
-    rock.scale.setScalar(size);
+    const rockMat = this.mat({ color: 0x6a786a, vertexColors: true, roughness: 0.8, metalness: 0.04, emissive: 0x2a3a2a, emissiveIntensity: 0.06 });
+    const rock = new THREE.Mesh(this.rockGeo(Math.floor(Math.random() * BiomeSystem.ROCK_VARIANTS)), rockMat);
+    rock.scale.set(size, size * (0.8 + Math.random() * 0.45), size);
     rock.castShadow = true; rock.receiveShadow = true;
-    rock.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
-    // NOTE: an earlier pass draped a low-poly moss blob over the crown here —
-    // with the rock's random 3-axis rotation it regularly PIERCED the faces and
-    // read as a green shape clipped into the stone (user-reported overlap bug).
-    // Removed; the procedural weathering shader carries the surface interest.
-    rock.position.set(x, size * 0.5, z);
+    // Seated, never tumbled: the flat foot beds into the soil (a random 3-axis
+    // spin used to stand rocks on a corner). Slight tilt only.
+    rock.rotation.set((Math.random() - 0.5) * 0.22, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.22);
+    rock.position.set(x, rock.scale.y * 0.34, z);
     return { mesh: rock, x, z, type: 'rock', collidable: true, radius: size + 0.5, height: size * 1.5 };
   }
+
 
   private createForestBush(x: number, z: number): TerrainObject {
     const group = new THREE.Group();
     const bushSize = 0.8 + Math.random() * 0.6;
     const colors = [0x1d5a20, 0x184f1c, 0x2a6427];
-    for (let i = 0; i < 3; i++) {
-      const color = colors[Math.floor(Math.random() * colors.length)];
-      const bushMat = this.mat(
-        { color, flatShading: true, roughness: 0.6, metalness: 0.04, emissive: color, emissiveIntensity: 0.14 },
-        { wind: { amp: 0.06, y0: -0.1, y1: 1.0, speed: 1.3 }, foliage: { y0: -1.0, y1: 1.0, translucency: 0.2 } },
-      );
-      const partSize = bushSize * (1 - i * 0.15);
-      const part = new THREE.Mesh(this.unitSphere(4, 3, 'bushSphere'), bushMat);
-      part.scale.setScalar(partSize);
-      part.position.set((Math.random() - 0.5) * bushSize * 0.5, partSize, (Math.random() - 0.5) * bushSize * 0.5);
-      part.castShadow = true; part.receiveShadow = true;
-      group.add(part);
+    // One lobed clump (+ a smaller offshoot on Medium+). The clump shape is
+    // paired with its colour, so the bush kinds stay at 3 instancer batches.
+    const k = Math.floor(Math.random() * colors.length);
+    const color = colors[k];
+    const bushMat = this.mat(
+      { color, vertexColors: true, roughness: 0.6, metalness: 0.04, emissive: color, emissiveIntensity: 0.14 },
+      { wind: { amp: 0.06, y0: -0.1, y1: 1.0, speed: 1.3 }, foliage: { y0: -1.0, y1: 1.0, translucency: 0.2 } },
+    );
+    const geo = this.clumpGeo(k);
+    const main = new THREE.Mesh(geo, bushMat);
+    const ms = bushSize * 1.3;
+    main.scale.set(ms, ms * 0.78, ms);
+    main.position.y = ms * 0.56;
+    main.rotation.y = Math.random() * Math.PI * 2;
+    main.castShadow = true; main.receiveShadow = true;
+    group.add(main);
+    if (this.richProps) {
+      const s = bushSize * (0.6 + Math.random() * 0.25);
+      const a = Math.random() * Math.PI * 2;
+      const off = new THREE.Mesh(geo, bushMat);
+      off.scale.set(s, s * 0.78, s);
+      off.position.set(Math.cos(a) * bushSize * 0.85, s * 0.5, Math.sin(a) * bushSize * 0.85);
+      off.rotation.y = Math.random() * Math.PI * 2;
+      off.castShadow = true; off.receiveShadow = true;
+      group.add(off);
     }
     group.position.set(x, 0, z);
     return { mesh: group, x, z, type: 'bush', collidable: false, radius: bushSize };
   }
 
+
   private createForestBoulder(x: number, z: number): TerrainObject {
     const size = 2.5 + Math.random() * 2;
-    const boulderMat = this.mat({ color: 0x555555, flatShading: true, roughness: 0.65, metalness: 0.22, emissive: 0x2a2a2a, emissiveIntensity: 0.10 });
-    const boulder = new THREE.Mesh(this.unitIco(0), boulderMat);
-    boulder.scale.setScalar(size);
+    const boulderMat = this.mat({ color: 0x6c6c68, vertexColors: true, roughness: 0.82, metalness: 0.04, emissive: 0x2a2a2a, emissiveIntensity: 0.10 });
+    const boulder = new THREE.Mesh(this.rockGeo(Math.floor(Math.random() * BiomeSystem.ROCK_VARIANTS), 'boulder'), boulderMat);
+    boulder.scale.set(size, size * (0.8 + Math.random() * 0.35), size);
     boulder.castShadow = true; boulder.receiveShadow = true;
-    boulder.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
-    // Talus pebbles (Medium+): a couple of shed fragments seated on the ground
-    // at the boulder's base — reads as geology, not a floating grey polyhedron.
-    // (A moss drape was tried here too and removed for the same clipping reason
-    // as the rock moss — the random rotation made it pierce the faces.)
+    boulder.rotation.set((Math.random() - 0.5) * 0.16, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.16);
+    boulder.position.y = boulder.scale.y * 0.34;
+    // Talus pebbles (Medium+): shed fragments seated at the boulder's foot —
+    // reads as geology, not a dropped polyhedron. Same geometry + material →
+    // batch fill. Kept inside the collision radius (size + 1).
+    const group = new THREE.Group();
+    group.add(boulder);
     if (this.richProps) {
-      const group = new THREE.Group();
-      group.add(boulder);
-      const pebbleGeo = this.unitDodec(0);
-      for (let i = 0; i < 2; i++) {
+      const pebbleGeo = this.rockGeo(Math.floor(Math.random() * BiomeSystem.ROCK_VARIANTS), 'block');
+      for (let i = 0; i < 3; i++) {
         const a = Math.random() * Math.PI * 2;
-        // Kept small + close so the fragments always sit well inside the
-        // boulder's collision radius (size + 1) — purely visual clutter.
-        const ps = size * (0.14 + Math.random() * 0.08);
+        const ps = size * (0.1 + Math.random() * 0.1);
         const pebble = new THREE.Mesh(pebbleGeo, boulderMat);
-        pebble.scale.setScalar(ps);
-        pebble.position.set(Math.cos(a) * size * 0.95, -size * 0.6 + ps * 0.5, Math.sin(a) * size * 0.95);
-        pebble.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+        pebble.scale.set(ps, ps * 0.8, ps);
+        pebble.position.set(Math.cos(a) * size * 0.98, ps * 0.24, Math.sin(a) * size * 0.98);
+        pebble.rotation.set((Math.random() - 0.5) * 0.4, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.4);
         pebble.castShadow = true; pebble.receiveShadow = true;
         group.add(pebble);
       }
-      group.position.set(x, size * 0.6, z);
-      return { mesh: group, x, z, type: 'boulder', collidable: true, radius: size + 1, height: size * 1.2 };
     }
-    boulder.position.set(x, size * 0.6, z);
-    return { mesh: boulder, x, z, type: 'boulder', collidable: true, radius: size + 1, height: size * 1.2 };
+    group.position.set(x, 0, z);
+    return { mesh: group, x, z, type: 'boulder', collidable: true, radius: size + 1, height: size * 1.2 };
   }
+
 
   private createFallenLog(x: number, z: number): TerrainObject {
     const group = new THREE.Group();
     const length = 4 + Math.random() * 4;
-    const logMat = this.mat({ color: 0x4a3520, flatShading: true, roughness: 0.95 });
-    const log = new THREE.Mesh(this.unitCyl(0.5, 0.6, 6, 'fallenLog'), logMat);
+    // Smooth closed bark cylinder (the relief pass supplies the bark grain).
+    const logMat = this.mat({ color: 0x523b24, vertexColors: true, roughness: 0.95 });
+    const log = new THREE.Mesh(this.vcGeo('fallenLog', () => new THREE.CylinderGeometry(0.5, 0.6, 1, 10)), logMat);
     log.scale.set(1, length, 1);
-    log.rotation.z = Math.PI / 2; log.position.y = 0.5;
+    log.rotation.z = Math.PI / 2; log.position.y = 0.48;
     log.castShadow = true; log.receiveShadow = true;
     group.add(log);
-    const mossMat = this.mat({ color: 0x2a6a2a, flatShading: true, emissive: 0x1a4a1a, emissiveIntensity: 0.15 });
-    const moss = new THREE.Mesh(this.unitSphere(4, 3, 'mossSph'), mossMat);
-    moss.position.set(0, 0.8, 0); moss.scale.set(2 * 0.6, 0.4 * 0.6, 1 * 0.6);
+    // A moss cushion along the top, plus one draped over the flank.
+    const mossMat = this.mat({ color: 0x2f7030, vertexColors: true, emissive: 0x1a4a1a, emissiveIntensity: 0.15 });
+    const moss = new THREE.Mesh(this.clumpGeo(1), mossMat);
+    moss.position.set((Math.random() - 0.5) * length * 0.3, 0.93, 0);
+    moss.scale.set(Math.min(1.6, length * 0.25), 0.26, 0.55);
     group.add(moss);
+    const moss2 = new THREE.Mesh(this.clumpGeo(2), mossMat);
+    moss2.position.set((Math.random() - 0.5) * length * 0.5, 0.62, 0.42);
+    moss2.scale.set(0.7, 0.32, 0.4);
+    group.add(moss2);
     group.position.set(x, 0, z); group.rotation.y = Math.random() * Math.PI;
     return { mesh: group, x, z, type: 'tree', collidable: true, radius: 2, height: 1.5 };
   }
@@ -1278,8 +1416,8 @@ varying float vBladeR;
   private createCharredStump(x: number, z: number): TerrainObject {
     const group = new THREE.Group();
     const height = 3 + Math.random() * 4;
-    const trunkMat = this.mat({ color: 0x161210, flatShading: true, roughness: 0.95, metalness: 0.18, emissive: 0x140600, emissiveIntensity: 0.12 });
-    const trunk = new THREE.Mesh(this.unitCyl(0.32, 0.78, 6, 'charredTrunk'), trunkMat);
+    const trunkMat = this.mat({ color: 0x1c1613, vertexColors: true, roughness: 0.95, metalness: 0.1, emissive: 0x140600, emissiveIntensity: 0.12 });
+    const trunk = new THREE.Mesh(this.trunkGeo(0.32, 0.78, Math.floor(Math.random() * 3), 'charred'), trunkMat);
     trunk.scale.set(1, height, 1);
     trunk.castShadow = true; trunk.receiveShadow = true;
     group.add(trunk);
@@ -1367,12 +1505,15 @@ varying float vBladeR;
     return { mesh: group, x, z, type: 'bush', collidable: false, radius: 1.5 };
   }
 
+
   private createVolcanicBoulder(x: number, z: number): TerrainObject {
     const size = 2.5 + Math.random() * 2;
     const group = new THREE.Group();
-    const boulderMat = this.mat({ color: 0x2a1a15, flatShading: true, roughness: 0.9, metalness: 0.15 });
-    const boulder = new THREE.Mesh(this.unitIco(1), boulderMat);
-    boulder.scale.setScalar(size);
+    const boulderMat = this.mat({ color: 0x302019, vertexColors: true, roughness: 0.9, metalness: 0.08 });
+    const boulder = new THREE.Mesh(this.rockGeo(Math.floor(Math.random() * BiomeSystem.ROCK_VARIANTS), 'boulder'), boulderMat);
+    boulder.scale.set(size, size * (0.85 + Math.random() * 0.35), size);
+    boulder.rotation.set((Math.random() - 0.5) * 0.2, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.2);
+    boulder.position.y = boulder.scale.y * 0.34;
     boulder.castShadow = true; boulder.receiveShadow = true;
     group.add(boulder);
     const veinMat = this.mat(
@@ -1383,11 +1524,11 @@ varying float vBladeR;
     for (let i = 0; i < 3; i++) {
       const vein = new THREE.Mesh(veinBox, veinMat);
       vein.scale.set(0.1, size * 0.8, 0.1);
+      vein.position.y = size * 0.32;
       vein.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
       group.add(vein);
     }
-    group.position.set(x, size * 0.6, z);
-    group.rotation.set(Math.random() * 0.5, Math.random() * Math.PI, Math.random() * 0.5);
+    group.position.set(x, 0, z);
     return { mesh: group, x, z, type: 'boulder', collidable: true, radius: size + 1, height: size * 1.2 };
   }
 
@@ -1423,40 +1564,46 @@ varying float vBladeR;
     return { mesh: group, x, z, type: 'rock', collidable: true, radius: 1.5, height: 1.0 };
   }
 
+
   private createFrozenPine(x: number, z: number): TerrainObject {
     const group = new THREE.Group();
     const height = 6 + Math.random() * 4;
-    const trunkMat = this.mat({ color: 0x4a3628, flatShading: true, roughness: 0.9, metalness: 0.1 });
-    const trunk = new THREE.Mesh(this.unitCyl(0.3, 0.5, 5, 'frozenPineTrunk'), trunkMat);
+    const trunkMat = this.mat({ color: 0x4f3a2b, vertexColors: true, roughness: 0.9, metalness: 0.04 });
+    const trunk = new THREE.Mesh(this.trunkGeo(0.26, 0.5, Math.floor(Math.random() * 3), 'frozen'), trunkMat);
     trunk.scale.set(1, height, 1);
     trunk.castShadow = true; trunk.receiveShadow = true;
     group.add(trunk);
     const needles = [0x1f4a40, 0x2a5e4e, 0x39705c];
     // Stiff, cold-shortened shiver — frozen boughs barely move, but they DO
-    // move. Needles and their snow caps share one config + XZ phase so the
+    // move. Needles and their snow load share one config + XZ phase so the
     // snow rides its bough instead of sliding against it.
     const pineWind: DynamicFx = { wind: { amp: 0.07, y0: -0.5, y1: 0.5, speed: 0.75 } };
     const snowMat = this.mat(
-      { color: 0xeef4fb, flatShading: true, emissive: 0xb9d4ea, emissiveIntensity: 0.22, roughness: 0.35, metalness: 0.15 },
+      { color: 0xeef4fb, vertexColors: true, emissive: 0xb9d4ea, emissiveIntensity: 0.22, roughness: 0.35, metalness: 0.15 },
       pineWind,
     );
     for (let i = 0; i < 3; i++) {
       const size = 3 - i * 0.6;
       const color = needles[i];
       const needleMat = this.mat(
-        { color, flatShading: true, emissive: color, emissiveIntensity: 0.20, roughness: 0.55, metalness: 0.06 },
+        { color, vertexColors: true, emissive: color, emissiveIntensity: 0.20, roughness: 0.55, metalness: 0.06 },
         { ...pineWind, foliage: { y0: -0.5, y1: 0.5, translucency: 0.16 } },
       );
-      const foliage = new THREE.Mesh(this.unitCone(size * 0.72, 6, `frozenPineCone${i}`), needleMat);
-      foliage.scale.set(1, 4 - i * 1.0, 1);
-      foliage.position.y = height / 2 + i * 2.5;
-      foliage.rotation.y = Math.random() * Math.PI;
-      foliage.castShadow = true;
-      group.add(foliage);
-      const snow = new THREE.Mesh(this.unitCone(size * 0.54, 6, `frozenPineSnow${i}`), snowMat);
-      snow.scale.set(1, 1.05, 1);
-      snow.position.y = height / 2 + i * 2.5 + 1.25;
-      snow.rotation.y = foliage.rotation.y;
+      const h = 4 - i * 1.0;
+      const y = height / 2 + i * 2.5;
+      const spin = Math.random() * Math.PI * 2;
+      const bough = new THREE.Mesh(this.coniferGeo(i, size * 0.72, `frozen${i}`), needleMat);
+      bough.scale.set(1, h, 1);
+      bough.position.y = y;
+      bough.rotation.y = spin;
+      bough.castShadow = true;
+      group.add(bough);
+      // Snow load: a flatter skirt resting on the bough's upper half, its rim
+      // spilling just past the needles — white shoulders, green beneath.
+      const snow = new THREE.Mesh(this.coniferGeo(i + 3, size * 0.62, `frozenSnow${i}`), snowMat);
+      snow.scale.set(1, h * 0.5, 1);
+      snow.position.y = y + h * 0.25 + 0.05;
+      snow.rotation.y = spin + 0.26;
       snow.castShadow = true;
       group.add(snow);
     }
@@ -1485,32 +1632,42 @@ varying float vBladeR;
     return { mesh: group, x, z, type: 'rock', collidable: true, radius: size + 0.3, height: size * 1.5 };
   }
 
+
   private createSnowMound(x: number, z: number): TerrainObject {
     const size = 0.8 + Math.random() * 1.0;
-    const moundMat = this.mat({ color: 0xe8f0f8, flatShading: true, roughness: 0.6, metalness: 0.05, emissive: 0xc0d8e8, emissiveIntensity: 0.1 });
-    const mound = new THREE.Mesh(this.unitSphere(5, 4, 'snowMound'), moundMat);
-    mound.scale.set(size, size * 0.5, size); mound.position.set(x, size * 0.25, z);
-    mound.castShadow = true; mound.receiveShadow = true;
-    return { mesh: mound, x, z, type: 'bush', collidable: false, radius: size };
+    const moundMat = this.mat({ color: 0xeaf1f8, vertexColors: true, roughness: 0.6, metalness: 0.05, emissive: 0xc0d8e8, emissiveIntensity: 0.1 });
+    const drift = new THREE.Mesh(this.moundGeo(Math.floor(Math.random() * 3)), moundMat);
+    drift.scale.set(size * 1.15, size * 0.5, size);
+    drift.position.set(x, -0.03, z);
+    drift.rotation.y = Math.random() * Math.PI * 2;
+    drift.castShadow = true; drift.receiveShadow = true;
+    return { mesh: drift, x, z, type: 'bush', collidable: false, radius: size };
   }
+
 
   private createIceWall(x: number, z: number): TerrainObject {
     const group = new THREE.Group();
     const width = 4 + Math.random() * 3;
     const height = 3 + Math.random() * 2;
-    const wallMat = this.mat({ color: 0x8ab8d8, flatShading: true, roughness: 0.05, metalness: 0.5, transparent: true, opacity: 0.7, emissive: 0x4488aa, emissiveIntensity: 0.2 });
-    const wall = new THREE.Mesh(this.unitBox('iceWall'), wallMat);
-    wall.scale.set(width, height, 1.5);
+    // A glacial block: the chiselled rock shape in clear ice (crisp fracture
+    // facets catch the sky) instead of a transparent box.
+    const wallMat = this.mat({ color: 0x8ab8d8, vertexColors: true, roughness: 0.05, metalness: 0.5, transparent: true, opacity: 0.72, emissive: 0x4488aa, emissiveIntensity: 0.2 });
+    const wall = new THREE.Mesh(this.rockGeo(Math.floor(Math.random() * BiomeSystem.ROCK_VARIANTS), 'boulder'), wallMat);
+    const sy = height / 1.1;
+    wall.scale.set(width / 2, sy, 1.0);
+    wall.position.y = sy * 0.34;
     wall.castShadow = true; wall.receiveShadow = true;
     group.add(wall);
     const spikeMat = this.mat({ color: 0xa0d0e8, flatShading: true, roughness: 0.05, metalness: 0.5, transparent: true, opacity: 0.75 });
     for (let i = 0; i < 3; i++) {
       const spike = new THREE.Mesh(this.unitCone(0.3, 4, 'iceSpike'), spikeMat);
-      spike.scale.set(1, 1.5, 1);
-      spike.position.set((i - 1) * 1.5, height / 2 + 0.5, 0); spike.castShadow = true;
+      spike.scale.set(1, 1.2 + Math.random() * 0.6, 1);
+      spike.position.set((i - 1) * width * 0.22, height * 0.82, (Math.random() - 0.5) * 0.4);
+      spike.rotation.set((Math.random() - 0.5) * 0.3, Math.random() * Math.PI, (Math.random() - 0.5) * 0.3);
+      spike.castShadow = true;
       group.add(spike);
     }
-    group.position.set(x, height / 2, z); group.rotation.y = Math.random() * Math.PI;
+    group.position.set(x, 0, z); group.rotation.y = Math.random() * Math.PI;
     return { mesh: group, x, z, type: 'boulder', collidable: true, radius: width / 2 + 1, height: height + 1 };
   }
 
@@ -1544,6 +1701,7 @@ varying float vBladeR;
     return { mesh: group, x, z, type: 'rock', collidable: true, radius: 1.5, height: 3 };
   }
 
+
   private createMesaPillar(x: number, z: number): TerrainObject {
     const group = new THREE.Group();
     const height = 8 + Math.random() * 6;
@@ -1552,37 +1710,38 @@ varying float vBladeR;
     const strata = [0x9c6332, 0xb87a3c, 0xc89150, 0xa86d38, 0xbe8246];
     const bands = 5;
     const bandH = height / bands;
+    const spin = Math.random() * Math.PI * 2;
     for (let i = 0; i < bands; i++) {
-      const r1 = botR + (topR - botR) * ((i + 1) / bands);
-      const r0 = botR + (topR - botR) * (i / bands);
-      const color = strata[i % strata.length];
-      const segMat = this.mat({ color, flatShading: true, roughness: 0.72, metalness: 0.04, emissive: 0x3a2410, emissiveIntensity: 0.14 });
-      // Per-band radii vary continuously by height — give each band its own
-      // unique cylinder geometry (bands within a single mesa share, across
-      // mesas the radii differ so caching can't reuse anyway). Build them
-      // freshly here rather than mass-pooling, the variant count is bounded.
-      const seg = new THREE.Mesh(
-        new THREE.CylinderGeometry(r1, r0, bandH * 1.02, 7),
-        segMat,
-      );
-      seg.position.y = -height / 2 + bandH * (i + 0.5);
-      seg.rotation.y = (i / bands) * 0.4;
+      // Hoodoo profile: pinched waist, flaring toward the cap rock.
+      const t = (i + 0.5) / bands;
+      const r = botR + (topR - botR) * t - Math.sin(t * Math.PI) * 0.25;
+      const segMat = this.mat({ color: strata[i], vertexColors: true, roughness: 0.9, metalness: 0.02, emissive: 0x3a2410, emissiveIntensity: 0.14 });
+      const seg = new THREE.Mesh(this.rockGeo(i, 'block'), segMat);
+      // Overlapping blocks (1.45x band height) so no seam ever opens.
+      const sy = bandH * 1.45;
+      seg.scale.set(r * 1.12, sy, r * 1.12);
+      seg.position.y = -height / 2 + bandH * i + sy * 0.4;
+      seg.rotation.y = spin + i * 1.3;
       seg.castShadow = true; seg.receiveShadow = true;
       group.add(seg);
     }
-    const capMat = this.mat({ color: 0x8f5e2e, flatShading: true, roughness: 0.97 });
-    const cap = new THREE.Mesh(new THREE.CylinderGeometry(topR + 0.45, topR, 0.9, 7), capMat);
-    cap.position.y = height / 2 + 0.45; cap.castShadow = true;
+    // Cap rock: a wide, flat, darker slab — the harder layer that made the hoodoo.
+    const capMat = this.mat({ color: 0x8f5e2e, vertexColors: true, roughness: 0.95 });
+    const cap = new THREE.Mesh(this.rockGeo(Math.floor(Math.random() * BiomeSystem.ROCK_VARIANTS), 'block'), capMat);
+    cap.scale.set(topR + 0.55, 1.5, topR + 0.55);
+    cap.position.y = height / 2 + 0.25;
+    cap.rotation.y = spin;
+    cap.castShadow = true; cap.receiveShadow = true;
     group.add(cap);
     // Wind-blown sand skirt (Medium+): a low drift banked against the pillar
     // base — desert pillars accumulate sand, they don't rise from bare ground.
     // Shares the sand-dune geo + material → pure instancer batch fill.
     if (this.richProps) {
-      const duneMat = this.mat({ color: 0xd4a574, flatShading: true, roughness: 0.98, emissive: 0xa47544, emissiveIntensity: 0.05 });
-      const skirt = new THREE.Mesh(this.unitSphere(6, 4, 'duneSph'), duneMat);
+      const duneMat = this.mat({ color: 0xd8aa78, vertexColors: true, roughness: 0.98, emissive: 0xa47544, emissiveIntensity: 0.05 });
+      const skirt = new THREE.Mesh(this.moundGeo(Math.floor(Math.random() * 3)), duneMat);
       const sr = botR + 1.2 + Math.random() * 0.8;
-      skirt.scale.set(sr, sr * 0.28, sr * (0.8 + Math.random() * 0.35));
-      skirt.position.y = -height / 2 + sr * 0.1;
+      skirt.scale.set(sr, sr * 0.26, sr * (0.8 + Math.random() * 0.35));
+      skirt.position.y = -height / 2 - 0.04;
       skirt.rotation.y = Math.random() * Math.PI;
       skirt.receiveShadow = true;
       group.add(skirt);
@@ -1593,11 +1752,12 @@ varying float vBladeR;
 
   private createSandstoneRock(x: number, z: number): TerrainObject {
     const size = 1 + Math.random() * 1.5;
-    const rockMat = this.mat({ color: 0xc8945c, flatShading: true, roughness: 0.95, emissive: 0x6a4420, emissiveIntensity: 0.05 });
-    const rock = new THREE.Mesh(this.unitDodec(0), rockMat);
+    const rockMat = this.mat({ color: 0xcf9c66, vertexColors: true, roughness: 0.95, emissive: 0x6a4420, emissiveIntensity: 0.05 });
+    const rock = new THREE.Mesh(this.rockGeo(Math.floor(Math.random() * BiomeSystem.ROCK_VARIANTS)), rockMat);
     rock.scale.set(size, size * 0.7, size);
     rock.castShadow = true; rock.receiveShadow = true;
-    rock.position.set(x, size * 0.4, z); rock.rotation.y = Math.random() * Math.PI;
+    rock.rotation.y = Math.random() * Math.PI * 2;
+    rock.position.set(x, rock.scale.y * 0.34, z);
     return { mesh: rock, x, z, type: 'rock', collidable: true, radius: size + 0.3, height: size * 1.0 };
   }
 
@@ -1621,24 +1781,34 @@ varying float vBladeR;
     return { mesh: group, x, z, type: 'bush', collidable: false, radius: 0.8 };
   }
 
+
   private createSandstoneArch(x: number, z: number): TerrainObject {
     const group = new THREE.Group();
-    const archMat = this.mat({ color: 0xb8783c, flatShading: true, roughness: 0.95 });
+    const archMat = this.mat({ color: 0xbd7f42, vertexColors: true, roughness: 0.95 });
     const height = 5 + Math.random() * 3;
     const width = 5 + Math.random() * 2;
-    const box = this.unitBox('archBox');
-    const lp = new THREE.Mesh(box, archMat);
-    lp.scale.set(1.5, height, 1.5);
-    lp.position.set(-width / 2, height / 2, 0); lp.castShadow = true; lp.receiveShadow = true;
-    group.add(lp);
-    const rp = new THREE.Mesh(box, archMat);
-    rp.scale.set(1.5, height, 1.5);
-    rp.position.set(width / 2, height / 2, 0); rp.castShadow = true; rp.receiveShadow = true;
-    group.add(rp);
-    const beam = new THREE.Mesh(box, archMat);
-    beam.scale.set(width + 2, 1.5, 2);
-    beam.position.y = height + 0.5; beam.castShadow = true; beam.receiveShadow = true;
-    group.add(beam);
+    // Two weathered legs of stacked strata blocks and a natural lintel slab —
+    // a wind-carved arch, not three boxes.
+    const blocks = 3;
+    const bh = height / blocks;
+    for (const side of [-1, 1]) {
+      for (let i = 0; i < blocks; i++) {
+        const leg = new THREE.Mesh(this.rockGeo(i + (side > 0 ? 1 : 0), 'block'), archMat);
+        const sy = bh * 1.5;
+        const r = 1.05 - i * 0.08 + Math.random() * 0.1;
+        leg.scale.set(r, sy, r * 0.9);
+        leg.position.set(side * width / 2, bh * i + sy * 0.4, 0);
+        leg.rotation.y = Math.random() * Math.PI * 2;
+        leg.castShadow = true; leg.receiveShadow = true;
+        group.add(leg);
+      }
+    }
+    const lintel = new THREE.Mesh(this.rockGeo(3), archMat);
+    lintel.scale.set(width / 2 + 1.3, 1.6, 1.15);
+    lintel.position.y = height + 0.15;
+    lintel.rotation.set(0, (Math.random() - 0.5) * 0.2, (Math.random() - 0.5) * 0.08);
+    lintel.castShadow = true; lintel.receiveShadow = true;
+    group.add(lintel);
     group.position.set(x, 0, z); group.rotation.y = Math.random() * Math.PI;
     return { mesh: group, x, z, type: 'boulder', collidable: true, radius: width / 2 + 2, height: height + 1 };
   }
@@ -1666,38 +1836,46 @@ varying float vBladeR;
     return { mesh: group, x, z, type: 'cactus', collidable: true, radius: 1.2, height: height };
   }
 
+
   private createSandDune(x: number, z: number): TerrainObject {
     const size = 3 + Math.random() * 3;
-    const duneMat = this.mat({ color: 0xd4a574, flatShading: true, roughness: 0.98, emissive: 0xa47544, emissiveIntensity: 0.05 });
-    const dune = new THREE.Mesh(this.unitSphere(6, 4, 'duneSph'), duneMat);
-    dune.scale.set(size * 1.5, size * 0.35, size); dune.position.set(x, size * 0.15, z);
-    dune.receiveShadow = true; dune.rotation.y = Math.random() * Math.PI;
+    const duneMat = this.mat({ color: 0xd8aa78, vertexColors: true, roughness: 0.98, emissive: 0xa47544, emissiveIntensity: 0.05 });
+    const dune = new THREE.Mesh(this.moundGeo(Math.floor(Math.random() * 3)), duneMat);
+    dune.scale.set(size * 1.5, size * 0.3, size);
+    dune.position.set(x, -0.05, z);
+    dune.receiveShadow = true; dune.rotation.y = Math.random() * Math.PI * 2;
     return { mesh: dune, x, z, type: 'bush', collidable: false, radius: size };
   }
 
   private createGnarledTree(x: number, z: number): TerrainObject {
     const group = new THREE.Group();
     const height = 6 + Math.random() * 4;
-    const trunkMat = this.mat({ color: 0x3a2c21, flatShading: true, roughness: 0.95, metalness: 0.05 });
-    const trunk = new THREE.Mesh(this.unitCyl(0.25, 0.6, 5, 'gnarledTrunk'), trunkMat);
+    const trunkMat = this.mat({ color: 0x3f3024, vertexColors: true, roughness: 0.95, metalness: 0.04 });
+    const trunk = new THREE.Mesh(this.trunkGeo(0.25, 0.6, Math.floor(Math.random() * 3), 'gnarled'), trunkMat);
     trunk.scale.set(1, height, 1);
     trunk.rotation.z = (Math.random() - 0.5) * 0.3; trunk.castShadow = true; trunk.receiveShadow = true;
     group.add(trunk);
-    const trunk2 = new THREE.Mesh(this.unitCyl(0.15, 0.4, 4, 'gnarledTrunk2'), trunkMat);
+    const trunk2 = new THREE.Mesh(this.trunkGeo(0.15, 0.4, Math.floor(Math.random() * 3), 'gnarled2'), trunkMat);
     trunk2.scale.set(1, height * 0.7, 1);
     trunk2.position.set(0.4, -height * 0.15, 0.3); trunk2.rotation.z = (Math.random() - 0.5) * 0.5; trunk2.castShadow = true;
     group.add(trunk2);
-    const fColors = [0x24401f, 0x1a3417, 0x315028];
-    for (let i = 0; i < 3; i++) {
+    const fColors = [0x2a4a23, 0x20401b, 0x37592d];
+    for (let i = 0; i < 5; i++) {
       const color = fColors[i % fColors.length];
       const foliageMat = this.mat(
-        { color, flatShading: true, emissive: color, emissiveIntensity: 0.12 },
+        { color, vertexColors: true, emissive: color, emissiveIntensity: 0.12 },
         { wind: { amp: 0.1, y0: -1.0, y1: 1.0, speed: 0.7 }, foliage: { y0: -1.0, y1: 1.0, translucency: 0.18 } },
       );
-      const size = 2.1 - i * 0.45;
-      const foliage = new THREE.Mesh(this.unitSphere(5, 3, 'gnarledFoliage'), foliageMat);
-      foliage.scale.set(size, size * 0.5, size);
-      foliage.position.set((Math.random() - 0.5) * 2, height / 2 + i * 1.3, (Math.random() - 0.5) * 2);
+      const size = i < 3 ? 2.1 - i * 0.4 : 1.2 + Math.random() * 0.4;
+      // Lobed clump paired with its colour (3 batches, as before).
+      const foliage = new THREE.Mesh(this.clumpGeo(i % 3), foliageMat);
+      foliage.scale.set(size, size * 0.68, size);
+      foliage.rotation.y = Math.random() * Math.PI * 2;
+      foliage.position.set(
+        (Math.random() - 0.5) * (i < 3 ? 2 : 3.4),
+        height / 2 + (i < 3 ? i * 1.1 : 0.4 + Math.random() * 1.2),
+        (Math.random() - 0.5) * (i < 3 ? 2 : 3.4),
+      );
       foliage.castShadow = true;
       group.add(foliage);
     }
@@ -1724,7 +1902,7 @@ varying float vBladeR;
     // around their base — the signature bald-cypress silhouette. Pooled geo +
     // the trunk material → instancer batch fill, no new draws.
     if (this.richProps) {
-      const kneeGeo = this.unitCone(0.4, 5, 'swampKnee');
+      const kneeGeo = this.vcGeo('swampKnee', () => new THREE.ConeGeometry(0.4, 1, 5));
       const kneeCount = 2 + Math.floor(Math.random() * 3);
       for (let i = 0; i < kneeCount; i++) {
         const a = Math.random() * Math.PI * 2;
@@ -1743,13 +1921,15 @@ varying float vBladeR;
     return { mesh: group, x, z, type: 'tree', collidable: true, radius: 2.5, height: 99, canopy };
   }
 
+
   private createSwampStone(x: number, z: number): TerrainObject {
     const size = 0.8 + Math.random() * 1.2;
-    const stoneMat = this.mat({ color: 0x3a4a3a, flatShading: true, roughness: 0.85, metalness: 0.15, emissive: 0x1a2a1a, emissiveIntensity: 0.08 });
-    const stone = new THREE.Mesh(this.unitDodec(0), stoneMat);
+    const stoneMat = this.mat({ color: 0x415241, vertexColors: true, roughness: 0.85, metalness: 0.06, emissive: 0x1a2a1a, emissiveIntensity: 0.08 });
+    const stone = new THREE.Mesh(this.rockGeo(Math.floor(Math.random() * BiomeSystem.ROCK_VARIANTS)), stoneMat);
     stone.scale.set(size, size * 0.6, size);
     stone.castShadow = true; stone.receiveShadow = true;
-    stone.position.set(x, size * 0.3, z); stone.rotation.y = Math.random() * Math.PI;
+    stone.rotation.y = Math.random() * Math.PI * 2;
+    stone.position.set(x, stone.scale.y * 0.3, z);
     return { mesh: stone, x, z, type: 'rock', collidable: true, radius: size + 0.3, height: size * 0.8 };
   }
 
@@ -1775,13 +1955,16 @@ varying float vBladeR;
     return { mesh: group, x, z, type: 'bush', collidable: false, radius: 1.2 };
   }
 
+
   private createMudMound(x: number, z: number): TerrainObject {
     const size = 2 + Math.random() * 2;
-    const moundMat = this.mat({ color: 0x3a3228, flatShading: true, roughness: 0.95, metalness: 0.1, emissive: 0x1a1a10, emissiveIntensity: 0.05 });
-    const mound = new THREE.Mesh(this.unitSphere(5, 4, 'mudMoundSph'), moundMat);
-    mound.scale.set(size, size * 0.4, size); mound.position.set(x, size * 0.2, z);
-    mound.castShadow = true; mound.receiveShadow = true;
-    return { mesh: mound, x, z, type: 'boulder', collidable: true, radius: size + 0.5, height: size * 0.6 };
+    const moundMat = this.mat({ color: 0x40372c, vertexColors: true, roughness: 0.95, metalness: 0.04, emissive: 0x1a1a10, emissiveIntensity: 0.05 });
+    const heap = new THREE.Mesh(this.moundGeo(Math.floor(Math.random() * 3)), moundMat);
+    heap.scale.set(size, size * 0.45, size);
+    heap.position.set(x, -0.06, z);
+    heap.rotation.y = Math.random() * Math.PI * 2;
+    heap.castShadow = true; heap.receiveShadow = true;
+    return { mesh: heap, x, z, type: 'boulder', collidable: true, radius: size + 0.5, height: size * 0.6 };
   }
 
   private createToxicPool(x: number, z: number): TerrainObject {
@@ -2072,24 +2255,82 @@ varying float vBladeR;
     return { mesh: group, x, z, type: 'rock', collidable: true, radius: 1.5, height: 1.5 };
   }
 
+
   private createVineRubble(x: number, z: number): TerrainObject {
     const group = new THREE.Group();
-    const rubbleMat = this.mat({ color: 0x6a6a5a, flatShading: true, roughness: 0.9 });
-    const rubble = new THREE.Mesh(this.unitDodec(0), rubbleMat);
-    rubble.scale.set(0.6, 0.6 * 0.5, 0.6);
-    rubble.position.y = 0.3; rubble.castShadow = true;
+    const rubbleMat = this.mat({ color: 0x74736a, vertexColors: true, roughness: 0.9 });
+    const rubble = new THREE.Mesh(this.rockGeo(Math.floor(Math.random() * BiomeSystem.ROCK_VARIANTS), 'block'), rubbleMat);
+    rubble.scale.set(0.7, 0.42, 0.7);
+    rubble.position.y = 0.42 * 0.34; rubble.rotation.y = Math.random() * Math.PI * 2;
+    rubble.castShadow = true;
     group.add(rubble);
-    const vineMat = this.mat({ color: 0x3a7a2a, flatShading: true, emissive: 0x2a5a1a, emissiveIntensity: 0.15 });
-    const sph = this.unitSphere(3, 2, 'vineSph');
+    const vineMat = this.mat({ color: 0x3f7f2e, vertexColors: true, emissive: 0x2a5a1a, emissiveIntensity: 0.15 });
     for (let i = 0; i < 3; i++) {
       const s = 0.4 + Math.random() * 0.3;
-      const vine = new THREE.Mesh(sph, vineMat);
-      vine.scale.set(s, s * 0.5, s);
-      vine.position.set((Math.random() - 0.5) * 1, 0.4 + Math.random() * 0.3, (Math.random() - 0.5) * 1);
+      const vine = new THREE.Mesh(this.clumpGeo(i), vineMat);
+      vine.scale.set(s, s * 0.55, s);
+      vine.position.set((Math.random() - 0.5) * 1, 0.3 + Math.random() * 0.25, (Math.random() - 0.5) * 1);
+      vine.rotation.y = Math.random() * Math.PI * 2;
       group.add(vine);
     }
     group.position.set(x, 0, z);
     return { mesh: group, x, z, type: 'bush', collidable: false, radius: 1 };
+  }
+
+  /**
+   * Broadleaf tree for the overgrown ruins: a bent bark column that forks into
+   * 2-3 limbs, each ending in a lobed leaf clump, plus a crown clump on top.
+   * Reuses the swamp crown's wind / foliage config (one shader program) and
+   * pairs clump shape with colour (3 batches).
+   */
+  private createBroadleafTree(x: number, z: number): TerrainObject {
+    const group = new THREE.Group();
+    const height = 5.5 + Math.random() * 3;
+    const trunkMat = this.mat({ color: 0x5a4a3b, vertexColors: true, roughness: 0.95, emissive: 0x120d08, emissiveIntensity: 0.1 });
+    const trunk = new THREE.Mesh(this.trunkGeo(0.24, 0.6, Math.floor(Math.random() * 3), 'broad'), trunkMat);
+    trunk.scale.set(1, height, 1);
+    trunk.position.y = height / 2;
+    trunk.castShadow = true; trunk.receiveShadow = true;
+    group.add(trunk);
+    const leafColors = [0x3a5c24, 0x46692b, 0x33521f];
+    const leafMat = (k: number) => this.mat(
+      { color: leafColors[k], vertexColors: true, emissive: leafColors[k], emissiveIntensity: 0.12 },
+      { wind: { amp: 0.1, y0: -1.0, y1: 1.0, speed: 0.7 }, foliage: { y0: -1.0, y1: 1.0, translucency: 0.18 } },
+    );
+    const addClump = (px: number, py: number, pz: number, s: number) => {
+      const k = Math.floor(Math.random() * 3);
+      const c = new THREE.Mesh(this.clumpGeo(k), leafMat(k));
+      c.scale.set(s, s * 0.82, s);
+      c.position.set(px, py, pz);
+      c.rotation.y = Math.random() * Math.PI * 2;
+      c.castShadow = true; c.receiveShadow = true;
+      group.add(c);
+    };
+    const limbs = 2 + Math.floor(Math.random() * 2);
+    const dir = BiomeSystem._dir;
+    for (let i = 0; i < limbs; i++) {
+      const a = (i / limbs) * Math.PI * 2 + Math.random() * 0.9;
+      const tilt = 0.55 + Math.random() * 0.35;
+      const len = 2.4 + Math.random() * 1.4;
+      const baseY = height * (0.62 + Math.random() * 0.18);
+      dir.set(Math.cos(a) * Math.sin(tilt), Math.cos(tilt), Math.sin(a) * Math.sin(tilt));
+      const limb = new THREE.Mesh(this.trunkGeo(0.08, 0.2, i % 3, 'broadLimb'), trunkMat);
+      limb.scale.set(1, len, 1);
+      limb.quaternion.setFromUnitVectors(BiomeSystem.UP, dir);
+      limb.position.set(dir.x * len * 0.5, baseY + dir.y * len * 0.5, dir.z * len * 0.5);
+      limb.castShadow = true; limb.receiveShadow = true;
+      group.add(limb);
+      addClump(dir.x * len, baseY + dir.y * len + 0.5, dir.z * len, 1.9 + Math.random() * 0.7);
+    }
+    addClump(0, height + 1.1, 0, 2.5 + Math.random() * 0.6);
+    // Fill clumps between the limb ends so the crown reads as one mass.
+    for (let i = 0; i < 2; i++) {
+      const a = Math.random() * Math.PI * 2;
+      addClump(Math.cos(a) * 1.4, height + 0.2 + Math.random() * 0.6, Math.sin(a) * 1.4, 1.6 + Math.random() * 0.5);
+    }
+    group.position.set(x, 0, z);
+    const canopy = { y0: height * 0.7, y1: height + 2.6, r: 3.0 };
+    return { mesh: group, x, z, type: 'tree', collidable: true, radius: 1.6, height: 99, canopy };
   }
 
   private createBrokenWall(x: number, z: number): TerrainObject {
@@ -2303,14 +2544,14 @@ varying float vBladeR;
     // as ancient ritual stones rather than forest rocks.
     const size = 0.9 + Math.random() * 1.4;
     const stoneMat = this.mat({
-      color: 0x14101e, flatShading: true, roughness: 0.22, metalness: 0.55,
+      color: 0x16121f, vertexColors: true, roughness: 0.22, metalness: 0.55,
       emissive: 0x2a1850, emissiveIntensity: 0.12,
     });
-    const stone = new THREE.Mesh(this.unitDodec(0), stoneMat);
-    stone.scale.set(size, size * (0.7 + Math.random() * 0.5), size);
+    const stone = new THREE.Mesh(this.rockGeo(Math.floor(Math.random() * BiomeSystem.ROCK_VARIANTS)), stoneMat);
+    stone.scale.set(size, size * (0.75 + Math.random() * 0.55), size);
     stone.castShadow = true; stone.receiveShadow = true;
-    stone.position.set(x, size * 0.4, z);
-    stone.rotation.set(Math.random() * 0.3, Math.random() * Math.PI, Math.random() * 0.3);
+    stone.rotation.set((Math.random() - 0.5) * 0.25, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.25);
+    stone.position.set(x, stone.scale.y * 0.34, z);
     return { mesh: stone, x, z, type: 'rock', collidable: true, radius: size + 0.3, height: size * 0.9 };
   }
 

@@ -9,6 +9,8 @@ interface GameOverProps {
   wave: number;
   onRestart: () => void;
   onMainMenu: () => void;
+  /** Story chapter: "Mission failed", retry from the last checkpoint. */
+  story?: { chapter: string; checkpoint: string; reason?: string };
 }
 
 const SHAPE = '14px 3.5px';
@@ -35,7 +37,7 @@ const CountUp = ({ value, delay = 0, duration = 1.1, className }: {
   return <span ref={ref} className={className}>{reduced ? value.toLocaleString() : '0'}</span>;
 };
 
-const GameOver = ({ isVictory, score, enemiesKilled, wave, onRestart, onMainMenu }: GameOverProps) => {
+const GameOver = ({ isVictory, score, enemiesKilled, wave, onRestart, onMainMenu, story }: GameOverProps) => {
   const getRating = () => {
     if (score >= 500) return { text: 'Legendary', color: '#fbbf24' };
     if (score >= 300) return { text: 'Excellent', color: '#22d3ee' };
@@ -47,7 +49,7 @@ const GameOver = ({ isVictory, score, enemiesKilled, wave, onRestart, onMainMenu
 
   const stats = [
     { icon: Skull, label: 'Enemies Killed', value: enemiesKilled, color: '#ff5a5f' },
-    { icon: Waves, label: 'Waves Survived', value: wave, color: '#c084fc' },
+    { icon: Waves, label: story ? 'Threat level' : 'Waves Survived', value: wave, color: '#c084fc' },
   ];
 
   return (
@@ -77,14 +79,19 @@ const GameOver = ({ isVictory, score, enemiesKilled, wave, onRestart, onMainMenu
                 : <Skull className="h-6 w-6 sm:h-7 sm:w-7" style={{ color: accent }} strokeWidth={2} />}
             </div>
             <p className="font-hud mb-1.5 text-[10px] font-semibold uppercase tracking-[0.42em]" style={{ color: `${accent}cc` }}>
-              {isVictory ? 'Run Complete' : 'Run Ended'}
+              {story ? story.chapter : isVictory ? 'Run Complete' : 'Run Ended'}
             </p>
             <h1
               className="font-display text-4xl font-semibold uppercase sm:text-6xl"
               style={{ color: accent, letterSpacing: '0.14em', paddingLeft: '0.14em', textShadow: `0 0 34px ${accent}55` }}
             >
-              {isVictory ? 'Victory' : 'Game Over'}
+              {story ? 'Mission Failed' : isVictory ? 'Victory' : 'Game Over'}
             </h1>
+            {story && (
+              <p className="font-hud mt-2 text-xs text-white/60">
+                {story.reason ? `${story.reason} ` : ''}Checkpoint: {story.checkpoint}
+              </p>
+            )}
             <div className="mx-auto mt-3 h-px w-48" style={{ background: `linear-gradient(90deg, transparent, ${accent}99, transparent)` }} />
             {/* The verdict lands once the score has finished counting. */}
             <m.p
@@ -139,7 +146,7 @@ const GameOver = ({ isVictory, score, enemiesKilled, wave, onRestart, onMainMenu
               style={{ background: 'linear-gradient(135deg, #2ee8b4, #22c55e)', borderRadius: SHAPE }}
             >
               <RotateCcw className="h-[18px] w-[18px] transition-transform duration-500 group-hover:-rotate-180" strokeWidth={2.25} />
-              Restart
+              {story ? 'Retry' : 'Restart'}
             </button>
             <button
               onClick={onMainMenu}

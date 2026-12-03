@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Timer, Users, Swords, Crosshair, Skull, Star, ListOrdered, X, Smartphone } from 'lucide-react';
-import type { PlayerData } from '../utils/MultiplayerManager';
+import type { PlayerData, MatchMode } from '../utils/MultiplayerManager';
 import { RANK_TIERS } from '../utils/rankSystem';
 import Minimap from './Minimap';
 
@@ -8,7 +8,7 @@ interface MultiplayerHUDProps {
   localPlayer: PlayerData;
   remotePlayers: PlayerData[];
   remainingTime: number | null;
-  gameMode: 'coop' | 'survival';
+  gameMode: MatchMode;
   /** Touch layout: a compact toggle + scoreboard modal instead of the docked
    *  top-right panel (which would collide with the on-screen controls). */
   isTouch?: boolean;
@@ -129,6 +129,7 @@ const MultiplayerHUD = ({ localPlayer, remotePlayers, remainingTime, gameMode, i
         <Minimap isTouch />
 
         <button
+          data-hud="rail-board"
           onClick={() => setBoardOpen((v) => !v)}
           aria-label="Scoreboard"
           className="touch-control fixed right-2 top-[62px] z-[46] flex min-w-[52px] flex-col items-center gap-0.5 rounded-2xl border border-white/15 bg-black/80 px-2 py-1.5 active:scale-95"
@@ -184,7 +185,7 @@ const MultiplayerHUD = ({ localPlayer, remotePlayers, remainingTime, gameMode, i
     // and laid out as a flex column, so the scoreboard fills the leftover space
     // and scrolls internally instead of growing down into the bottom-right
     // loadout panel (the overlap bug). Minimap + timer keep their natural height.
-    <div className="absolute top-4 right-4 bottom-[176px] w-[280px] flex flex-col gap-2.5" style={{ zIndex: 20 }}>
+    <div data-hud="mp-column" className="absolute top-4 right-4 bottom-[176px] w-[280px] flex flex-col gap-2.5" style={{ zIndex: 20 }}>
       {/* Live tactical radar — players (you + allies) and nearby enemies. */}
       <Minimap />
 
@@ -207,7 +208,7 @@ const MultiplayerHUD = ({ localPlayer, remotePlayers, remainingTime, gameMode, i
             ? <Users className="w-4 h-4 text-sky-400" strokeWidth={2.25} />
             : <Swords className="w-4 h-4 text-rose-400" strokeWidth={2.25} />}
           <span className="text-[11px] font-bold tracking-[0.12em] text-white/85 uppercase">
-            {gameMode === 'coop' ? 'Co-op' : 'Survival'}
+            {gameMode === 'coop' ? 'Co-op' : gameMode === 'deathmatch' ? 'Deathmatch · First to 20' : 'Survival'}
           </span>
         </div>
       </div>

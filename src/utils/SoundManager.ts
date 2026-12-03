@@ -35,6 +35,8 @@ class SoundManager {
   private masterVolume: number = 0.3;
   private sounds: Map<string, AudioBuffer> = new Map();
   private lazy: Map<string, () => AudioBuffer> = new Map();
+  /** Synth makers registered by other modules (see registerSynth). */
+  private external: Map<string, (ctx: AudioContext, sampleRate: number) => AudioBuffer> = new Map();
   private initialized: boolean = false;
   private muted: boolean = false;
   private activeSources: Set<AudioBufferSourceNode> = new Set();
@@ -386,6 +388,9 @@ class SoundManager {
     this.sounds.set('reload_spinup', this.createSpinUp(ctx, sampleRate));
     // A rocket sliding the length of a launch tube — long, gritty, resonant.
     this.sounds.set('reload_rocketslide', this.createRocketSlide(ctx, sampleRate));
+    // A round skipping off stone / steel at a glancing angle — the classic
+    // falling whine (routed as an impact_ for the map's reverb send).
+    this.sounds.set('impact_ricochet', this.createRicochet(ctx, sampleRate));
 
     // ── WEATHER + FOLIAGE + WILDLIFE ─────────────────────────────────────
     // Looping beds the WeatherAudio director rides (rain hiss, wind howl),
@@ -454,9 +459,26 @@ class SoundManager {
         b = make();
         this.sounds.set(name, b);
         this.lazy.delete(name);
+      } else {
+        const ext = this.external.get(name);
+        if (ext && this.audioContext) {
+          b = ext(this.audioContext, this.audioContext.sampleRate);
+          this.sounds.set(name, b);
+          this.external.delete(name);
+        }
       }
     }
     return b;
+  }
+
+  /**
+   * Register a synthesized sound from another module (story mode keeps its
+   * own bank in story/storySounds.ts). Built lazily on first play, like the
+   * ambience bank; safe to call before the audio context exists.
+   */
+  registerSynth(name: string, make: (ctx: AudioContext, sampleRate: number) => AudioBuffer): void {
+    if (this.sounds.has(name) || this.lazy.has(name)) return;
+    this.external.set(name, make);
   }
 
   /** Synthesize lazily-registered buffers now (call behind a loader). */
@@ -1280,6 +1302,35 @@ class SoundManager {
   // A rocket being slid the length of a launch tube: gritty bandpassed friction
   // that swells as the round travels, riding a hollow low resonance from the
   // tube itself, ending in the round bottoming out on the stop.
+  // Ricochet: a sharp contact crack, then a deflected round's whine — a
+  // falling, slightly warbling tone (the bullet tumbling away, Doppler-shifted
+  // as it leaves) with a breathy noise sheath, decaying over ~0.5 s.
+  private createRicochet(ctx: AudioContext, sampleRate: number): AudioBuffer {
+    const duration = 0.55;
+    const buffer = ctx.createBuffer(1, Math.floor(sampleRate * duration), sampleRate);
+    const data = buffer.getChannelData(0);
+    const f0 = 2600 + Math.random() * 700;
+    const f1 = 1050 + Math.random() * 250;
+    let phase = 0, hp = 0, prev = 0;
+    for (let i = 0; i < buffer.length; i++) {
+      const t = i / sampleRate;
+      const p = t / duration;
+      // Exponential glide down + a tumble warble.
+      const f = f1 + (f0 - f1) * Math.exp(-p * 3.2) + Math.sin(t * 2 * Math.PI * 23) * 60;
+      phase += (2 * Math.PI * f) / sampleRate;
+      const env = Math.min(1, t / 0.012) * Math.exp(-p * 4.2);
+      const tone = Math.sin(phase) * 0.55 + Math.sin(phase * 2.01) * 0.12;
+      // High-passed noise sheath (air rushing past the tumbling round).
+      const n = Math.random() * 2 - 1;
+      hp = 0.85 * (hp + n - prev); prev = n;
+      const sheath = hp * 0.22 * Math.exp(-p * 5);
+      // Contact crack in the first ~6 ms.
+      const crack = t < 0.006 ? (Math.random() * 2 - 1) * (1 - t / 0.006) * 0.9 : 0;
+      data[i] = Math.tanh((tone * env + sheath + crack) * 1.3) * 0.5;
+    }
+    return buffer;
+  }
+
   private createRocketSlide(ctx: AudioContext, sampleRate: number): AudioBuffer {
     const duration = 0.55;
     const buffer = ctx.createBuffer(1, Math.floor(sampleRate * duration), sampleRate);

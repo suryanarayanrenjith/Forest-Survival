@@ -53,19 +53,29 @@ function kneeAt(phi: number, flex: number): number {
  * Stride + crouch for one frame. Returns the pelvis drop (model units) the
  * caller subtracts from the body's height so the feet stay on the ground.
  * Rig convention: +rotation.x on a hip/knee swings the foot BACKWARD.
+ *
+ * `dirF` / `dirS` = the travel direction in the BODY's frame (forward, side;
+ * unit-ish). The stride swings along it: a backpedal steps backward, a strafe
+ * side-steps (hip roll) instead of the old forward march in a sideways slide.
  */
-export function driveAvatarLegs(j: LegJoints, walkPhase: number, moveGate: number, crouch: number): number {
+export function driveAvatarLegs(
+  j: LegJoints, walkPhase: number, moveGate: number, crouch: number, dirF = 1, dirS = 0,
+): number {
   const swing = (0.06 + moveGate * 0.72) * (1 - 0.45 * crouch);
   const flex = (0.25 + moveGate * 0.95) * (1 - 0.4 * crouch);
   // Crouch: thighs forward, knees folded back under the body.
   const hipFold = -0.95 * crouch;
   const kneeFold = 1.85 * crouch;
-  const hl = Math.sin(walkPhase) * swing + hipFold;
-  const hr = Math.sin(walkPhase + Math.PI) * swing + hipFold;
-  const kl = kneeAt(walkPhase, flex) + kneeFold;
-  const kr = kneeAt(walkPhase + Math.PI, flex) + kneeFold;
+  const hl = Math.sin(walkPhase) * swing * dirF + hipFold;
+  const hr = Math.sin(walkPhase + Math.PI) * swing * dirF + hipFold;
+  // Side-step: the legs swing out sideways (a little less than a full stride).
+  const side = swing * dirS * 0.6;
+  const kl = kneeAt(walkPhase, flex * (0.55 + 0.45 * Math.abs(dirF))) + kneeFold;
+  const kr = kneeAt(walkPhase + Math.PI, flex * (0.55 + 0.45 * Math.abs(dirF))) + kneeFold;
   j.leftHip.rotation.x = hl;
   j.rightHip.rotation.x = hr;
+  j.leftHip.rotation.z = Math.sin(walkPhase) * side;
+  j.rightHip.rotation.z = Math.sin(walkPhase + Math.PI) * side;
   if (j.leftKnee) j.leftKnee.rotation.x = kl;
   if (j.rightKnee) j.rightKnee.rotation.x = kr;
   // Height the folded legs lose (the planted, i.e. lower, foot governs).

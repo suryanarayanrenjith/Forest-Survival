@@ -28,7 +28,8 @@ export interface MinimapBlip {
   /** CSS colour string (allies use their player colour; enemies a fixed red/orange; pickups their identity colour). */
   color: string;
   alive: boolean;
-  kind: 'ally' | 'enemy' | 'boss' | 'pickup';
+  /** 'site' = an unlooted scavenger site (pinned to the rim when out of range). */
+  kind: 'ally' | 'enemy' | 'boss' | 'pickup' | 'site';
 }
 
 export interface MinimapFrame {
@@ -126,6 +127,37 @@ function draw(r: RadarReg, f: MinimapFrame): void {
     }
   }
 
+  // ── Scavenger sites: a hollow crate mark in range; out of range, a
+  //    chevron on the rim pointing at it (the endless map's "go here"). ──
+  for (let i = 0; i < f.blips.length; i++) {
+    const b = f.blips[i];
+    if (b.kind !== 'site') continue;
+    let rx = (b.x - f.selfX) * scale;
+    let rz = (b.z - f.selfZ) * scale;
+    const dist = Math.hypot(rx, rz);
+    c.strokeStyle = b.color;
+    c.fillStyle = b.color;
+    c.lineWidth = 1.4 * k;
+    if (dist > R - 7 * k) {
+      const ux = rx / dist, uz = rz / dist;
+      rx = ux * (R - 6 * k); rz = uz * (R - 6 * k);
+      const px = cx + rx, py = cy + rz, a = 4.2 * k;
+      c.globalAlpha = 0.85;
+      c.beginPath();
+      c.moveTo(px + ux * a, py + uz * a);
+      c.lineTo(px - ux * a * 0.6 - uz * a * 0.8, py - uz * a * 0.6 + ux * a * 0.8);
+      c.lineTo(px - ux * a * 0.6 + uz * a * 0.8, py - uz * a * 0.6 - ux * a * 0.8);
+      c.closePath();
+      c.fill();
+    } else {
+      const px = cx + rx, py = cy + rz, d = 3.4 * k;
+      c.globalAlpha = 0.95;
+      c.strokeRect(px - d, py - d, d * 2, d * 2);
+      c.fillRect(px - d * 0.35, py - d * 0.35, d * 0.7, d * 0.7);
+    }
+    c.globalAlpha = 1;
+  }
+
   // ── Pickup blips: small diamonds in the loot's identity colour (under
   //    everything else, so a threat is never hidden behind a medkit). ──
   for (let i = 0; i < f.blips.length; i++) {
@@ -149,7 +181,7 @@ function draw(r: RadarReg, f: MinimapFrame): void {
   // ── Enemy blips (drawn first so allies/self sit on top) ──
   for (let i = 0; i < f.blips.length; i++) {
     const b = f.blips[i];
-    if (b.kind === 'ally' || b.kind === 'pickup') continue;
+    if (b.kind === 'ally' || b.kind === 'pickup' || b.kind === 'site') continue;
     const rx = (b.x - f.selfX) * scale;
     const rz = (b.z - f.selfZ) * scale;
     if (rx * rx + rz * rz > R * R) continue; // off-radar — keep it uncluttered
@@ -358,6 +390,7 @@ const Minimap = ({ isTouch = false, soloMode = false }: { isTouch?: boolean; sol
       <>
         {!expanded && (
           <button
+            data-hud="rail-map"
             onClick={() => setExpanded(true)}
             aria-label="Open tactical map"
             className="touch-control fixed right-2 top-[162px] z-[46] flex h-12 w-12 items-center justify-center rounded-2xl border border-white/15 bg-black/75 active:scale-95"

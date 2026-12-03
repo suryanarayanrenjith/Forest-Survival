@@ -91,6 +91,7 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({ onClose }) => {
   const [graphics, setGraphics] = useState<GraphicsSettings>(() => gameSettingsManager.getGraphics());
   // Last hardware auto-detect result (shown under the Auto-Detect button).
   const [detectSummary, setDetectSummary] = useState<string | null>(null);
+  const [detectIntegrated, setDetectIntegrated] = useState(false);
 
   useEffect(() => {
     // Persist the simple fields. Graphics + keyBindings are written via their own
@@ -144,10 +145,11 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({ onClose }) => {
   };
   // Probe the device and apply the recommended preset.
   const autoDetect = () => {
-    const report = detectHardwareTier();
+    const report = detectHardwareTier(true);
     gameSettingsManager.setGraphicsPreset(report.tier);
     setGraphics(gameSettingsManager.getGraphics());
     setDetectSummary(report.summary);
+    setDetectIntegrated(report.integrated);
   };
 
   // Touch devices remap every action to the on-screen controls, so the Controls
@@ -474,7 +476,20 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({ onClose }) => {
                   <span className={`font-hud font-bold uppercase tracking-wider ${IS_TOUCH ? 'text-[10px]' : 'text-[11px]'}`}>Auto-Detect Best Preset</span>
                 </button>
                 {detectSummary
-                  ? <p className={`text-emerald-300/80 ${IS_TOUCH ? 'mt-1.5 text-[10px]' : 'mt-2 text-[11px]'}`}>{detectSummary}</p>
+                  ? (
+                    <>
+                      <p className={`text-emerald-300/80 ${IS_TOUCH ? 'mt-1.5 text-[10px]' : 'mt-2 text-[11px]'}`}>{detectSummary}</p>
+                      {detectIntegrated && !IS_TOUCH && (
+                        // Hybrid laptops: the browser often runs on the APU / Intel
+                        // graphics while the GeForce / Radeon sits idle.
+                        <p className="mt-1.5 text-[11px] leading-snug text-amber-200/80">
+                          Your browser is using integrated graphics. On a laptop with a dedicated GPU, set your
+                          browser to <span className="font-semibold text-amber-100">High performance</span> in Windows
+                          Settings → System → Display → Graphics, restart it, then run Auto-Detect again.
+                        </p>
+                      )}
+                    </>
+                  )
                   : !IS_TOUCH && (
                     <p className="mt-3 text-[11px] text-white/45">
                       Pick a preset, hit Auto-Detect, or fine-tune any control below for a <span className="text-amber-300/90 font-semibold">Custom</span> mix.

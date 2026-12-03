@@ -779,3 +779,21 @@ canvas {
   35% { transform: scale(1.09); }
   100% { transform: scale(1); }
 }
+
+/* ── HUD lanes (components/hudLane) ──────────────────────────────────────────
+   Desktop: the top-centre lane stays clear of the side columns (achievement
+   cards on the left, score / radar or the MP scoreboard on the right). Touch
+   overrides these on <html> with the measured gap (measureTouchLane). */
+:root {
+  --lane-max-w: max(480px, calc(100vw - 760px));
+}
+/* A banner squeezed into a narrow lane drops its art rather than wrapping. */
+@media (max-width: 1000px) {
+  .mobile-ui .banner-art { display: none; }
+}
+
+/* Story mode: the radio card's draining timer bar. */
+@keyframes storyLineTimer { from { width: 100%; } to { width: 0%; } }
+/* Story: a downed squadmate's marker breathes so it reads at a glance. */
+@keyframes storyDownPulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.18); opacity: 0.75; } }
+.story-down-pulse { animation: storyDownPulse 0.9s ease-in-out infinite; }

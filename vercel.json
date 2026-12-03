@@ -72,7 +72,7 @@
       ]
     },
     {
-      "source": "/(guide|how-to-play|weapons|characters|enemies|maps|multiplayer|faq|about|trailer|404)",
+      "source": "/(guide|how-to-play|controls|weapons|characters|enemies|maps|multiplayer|mobile|system-requirements|faq|updates|about|trailer|404)",
       "headers": [
         {
           "key": "Cache-Control",

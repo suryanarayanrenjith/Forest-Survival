@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useLaneSlot, LANE_TRANSITION } from './hudLane';
 import { GraduationCap, Play, Check, BookOpen } from 'lucide-react';
 import { type TutorialStep } from '../utils/TutorialSystem';
 import { detectIsTouch, useDeviceInfo } from '../hooks/useDeviceInfo';
@@ -28,7 +29,7 @@ const ACTION_HINTS_KEYBOARD: Record<string, string> = {
   shoot: 'Left-click to fire',
   kill: 'Take down the approaching robot',
   reload: 'Press R to reload',
-  switch_weapon: 'Scroll the wheel, or press 1-8',
+  switch_weapon: 'Hold T, point at a gun, release',
   use_ability: 'Press Q to use your ability',
   collect_powerup: 'Walk over the loot crate',
 };
@@ -40,7 +41,7 @@ const ACTION_HINTS_TOUCH: Record<string, string> = {
   shoot: 'Tap the FIRE button',
   kill: 'Take down the approaching robot',
   reload: 'Tap the Reload button',
-  switch_weapon: 'Tap the Weapon button, then pick one',
+  switch_weapon: 'Tap Weapons, then tap a gun on the wheel',
   use_ability: 'Tap the Ability button',
   collect_powerup: 'Walk over the loot crate',
 };
@@ -58,6 +59,26 @@ const POSITION_WRAPPER_CLASS: Record<'top' | 'bottom' | 'left' | 'right' | 'cent
   left: 'items-center justify-start py-4 pl-4 sm:pl-6',
   right: 'items-center justify-end py-4 pr-4 sm:pr-6',
 };
+
+/**
+ * The minimised practise banner's anchor: a slot in a HUD lane (hudLane) —
+ * desktop above the bottom-centre ability bar, touch in the top-centre lane —
+ * so it never sits on the callout, the banners or the boss bar.
+ */
+function TutorialLaneSlot({ touch, children }: { touch: boolean; children: React.ReactNode }) {
+  const ref = React.useRef<HTMLDivElement>(null);
+  const offset = useLaneSlot(touch ? 'top' : 'bottom', 'tutorial', ref);
+  return (
+    <div
+      ref={ref}
+      data-hud="lane-tutorial"
+      className="absolute -translate-x-1/2 w-max max-w-[92vw]"
+      style={{ left: 'var(--lane-cx, 50%)', ...(touch ? { top: offset } : { bottom: offset }), transition: LANE_TRANSITION }}
+    >
+      {children}
+    </div>
+  );
+}
 
 export const TutorialOverlay = React.memo(function TutorialOverlay({
   currentStep,
@@ -129,10 +150,7 @@ export const TutorialOverlay = React.memo(function TutorialOverlay({
             touch banner lives in the top-centre safe lane instead (below the
             FPS pill, clear of the top-left HUD card and top-right weapon /
             pause cluster), offset past any notch. */}
-        <div
-          className={`absolute left-1/2 -translate-x-1/2 w-max max-w-[92vw] ${touch ? 'top-14' : 'bottom-24'}`}
-          style={touch ? { marginTop: 'env(safe-area-inset-top, 0px)' } : undefined}
-        >
+        <TutorialLaneSlot touch={touch}>
           <div
             className="pointer-events-auto"
             style={{ animation: 'tutorialEnter 0.3s cubic-bezier(0.16,1,0.3,1) forwards' }}
@@ -176,7 +194,7 @@ export const TutorialOverlay = React.memo(function TutorialOverlay({
               )}
             </div>
           </div>
-        </div>
+        </TutorialLaneSlot>
         <style>{tutorialCss}</style>
       </div>
     );

@@ -25,6 +25,7 @@ import type * as rankSystem from "../rankSystem.js";
 import type * as rateLimiter from "../rateLimiter.js";
 import type * as signupGuard from "../signupGuard.js";
 import type * as skillRegistry from "../skillRegistry.js";
+import type * as story from "../story.js";
 
 import type {
   ApiFromModules,
@@ -50,6 +51,7 @@ declare const fullApi: ApiFromModules<{
   rateLimiter: typeof rateLimiter;
   signupGuard: typeof signupGuard;
   skillRegistry: typeof skillRegistry;
+  story: typeof story;
 }>;
 
 /**

@@ -4,6 +4,7 @@ import { EnemyPerception, type PerceptionResult } from '../utils/EnemyPerception
 import { AttackSystem } from '../utils/AttackSystem';
 import { BulletDodging, type DodgeResult } from '../utils/BulletDodging';
 import type { EnemyType } from '../utils/SmartEnemyManager';
+import type { BodyDyn } from '../utils/MotionDynamics';
 
 export interface Weapon {
   name: string;
@@ -190,6 +191,12 @@ export interface Enemy {
   detailReady?: boolean;
   // Animation state
   walkTime: number;
+  /** Momentum lean (MotionDynamics) — lazily created by the animation loop. */
+  dyn?: BodyDyn;
+  /** Step phase while pivoting on the spot (feet shuffle round). */
+  turnStepPhase?: number;
+  /** Stride-size personality (±10%), rolled on first step. */
+  gaitAmp?: number;
   damageFlashTime: number;
   deathTime: number;
   // ── Lightweight physics (ragdoll-lite) ──
@@ -302,6 +309,8 @@ export interface Enemy {
   // "phase 2" when HP drops below half — `bossPhase` is the latched phase
   // so the trigger only fires once.
   isMiniBoss?: boolean;
+  /** Story mode: a named story boss / elite (shown on the boss bar). */
+  storyName?: string;
   // The mini-boss's 3D crown group (gold band + spikes + jewel, session-shared
   // geometry/materials) — referenced so the enemy loop can spin/bob it.
   crown?: THREE.Object3D;
@@ -388,6 +397,10 @@ export interface Enemy {
   // player when there is nothing to fight, and carries over between waves.
   // Never counts toward wave-clear, the spawn cap or the radar's hostiles.
   hijacked?: boolean;
+  // Story squad stand-in: a Warden fighting beside the player, registered as an
+  // ally so robots can hunt it with every attack they have. Never in
+  // `enemies`; App routes its damage to StoryCompanions (it has no robot mesh).
+  storyMate?: string;
   // Retaliation: the last ally that struck this hostile, and until when the
   // hostile keeps turning on it (ms timestamp).
   allyAggressor?: Enemy;
@@ -557,6 +570,13 @@ export interface Bullet {
   /** Enemies this round has already passed through — never re-hit by the same
    *  bullet. Reused (cleared) with the pooled record, never reallocated. */
   hitEnemies?: Set<Enemy>;
+  /** The gun that fired it (bullet-hole motif + impact profile). */
+  weaponKey?: string;
+  /** Muzzle convergence: the visual round starts at the gun's bore and eases
+   *  onto the true (camera-ray) flight line over `visT` seconds — group-local
+   *  offset of the visible parts. Hit-testing always uses the true line. */
+  visOff?: THREE.Vector3;
+  visT?: number;
 }
 
 export type PowerUpType = 'ammo' | 'speed' | 'damage' | 'shield' | 'infinite_ammo' | 'overcharge' | 'phantom'
@@ -603,6 +623,9 @@ export interface TerrainObject {
   hazard?: HazardKind;
   /** Leaf-shedding crown (world Y band + radius) — feeds the LeafSystem. */
   canopy?: { y0: number; y1: number; r: number };
+  /** What a bullet strikes when it hits this prop — picks the impact debris,
+   *  sound and bullet-hole tint (bark splinters vs stone chips vs steel sparks). */
+  surface?: 'wood' | 'stone' | 'metal' | 'soft';
 }
 
 export interface Keys {
@@ -618,8 +641,6 @@ export interface GameState {
   reserveAmmo?: number;
   /** Tutorial: the reserve never runs down (shown as ∞). */
   reserveUnlimited?: boolean;
-  /** Owned guns with no rounds left at all (magazine + reserve) — flagged on the loadout strip. */
-  dryWeapons?: string[];
   score: number;
   enemiesKilled: number;
   wave: number;
@@ -633,8 +654,4 @@ export interface GameState {
    *  XP sliver under the ammo counter. Omitted when the player isn't
    *  signed in / in tutorial / on guest play. */
   weaponMastery?: { level: number; intoLevel: number; nextLevelXp: number };
-  /** Difficulty-scaled multiplier applied to every weapon's unlockScore (easy 1×,
-   *  medium/hard higher, adaptive dynamic). Drives the locked-weapon "Unlocks at
-   *  N pts" readout in the HUD. Defaults to 1 when omitted. */
-  weaponUnlockMult?: number;
 }

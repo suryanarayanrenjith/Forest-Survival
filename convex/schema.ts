@@ -82,6 +82,10 @@ export default defineSchema({
     // SPARSE JSON string (only non-default values; includes a `graphics`
     // section). One field instead of per-setting columns — storage-efficient.
     settings: v.optional(v.string()),
+    // Story campaign saves (three slots + commendations) as ONE compact JSON
+    // string, like `settings`. Signed-in players only — guests keep theirs in
+    // sessionStorage. Written at checkpoints / chapter ends (convex/story.ts).
+    story: v.optional(v.string()),
     // Per-weapon cumulative XP (weaponId → xp). Levels are derived client-side
     // from XP via WeaponMasterySystem. Optional so legacy docs still validate.
     weaponMastery: v.optional(v.record(v.string(), v.number())),

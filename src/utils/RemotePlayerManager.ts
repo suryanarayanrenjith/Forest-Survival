@@ -29,12 +29,13 @@ import { SnapshotInterpolator, type TransformSample } from './SnapshotInterpolat
 import {
   CLASS_IDS, type ClassId, type Palette,
   derivePalette, RIG,
-  buildRanger, buildScout, buildHeavy, buildOperative,
+  buildRanger, buildScout, buildHeavy, buildOperative, sculptHumanoid,
   buildPyro, buildMedic, buildEngineer, buildPhantom,
   buildHeldWeapon, type WeaponType,
 } from './CharacterModels';
 import { getHold, poseAvatarHold } from './AvatarRig';
 import { driveAvatarLegs, newCollapse, startCollapse, endCollapse, driveCollapse, type CollapseState, type CollapseJoints } from './AvatarMotion';
+import { newBodyDyn, resetBodyDyn, updateBodyDyn, AVATAR_DYN, type BodyDyn } from './MotionDynamics';
 import { PlayerWounds, woundSeverityForHealth } from './PlayerWounds';
 
 const VALID_WEAPONS: WeaponType[] = ['pistol', 'rifle', 'shotgun', 'smg', 'sniper', 'minigun', 'launcher'];
@@ -122,9 +123,27 @@ interface RemotePlayerRecord {
   // where the player is actually looking.
   crouchAmount: number;
   aimPitch: number;
+  /**
+   * Story squad: when set, the avatar is placed directly every frame (no
+   * snapshot interpolation — a seat in a moving jeep can't lag 100 ms).
+   */
+  direct: { x: number; y: number; z: number; yaw: number } | null;
+  /** Seated (jeep): crouched, legs still, no stride from vehicle motion. */
+  seated: boolean;
+  /** Hit flinch (story squad): seconds left + push direction in the body frame. */
+  flinchT: number;
+  flinchF: number;
+  flinchS: number;
   /** Eased stance blade (rad): the body turns its strong side back while
    *  holding a long gun (AvatarRig), counter-rotated by weapon + head. */
   stanceTurn: number;
+  /** Momentum lean (MotionDynamics): pitch into starts/stops, bank into turns. */
+  dyn: BodyDyn;
+  /** Smoothed travel direction in the body frame (forward / side). */
+  moveF: number;
+  moveS: number;
+  /** 0..1 — sprinting: the gun drops to a low-ready carry. */
+  sprint: number;
   // Health bar canvas + texture
   healthCanvas: HTMLCanvasElement;
   healthCtx: CanvasRenderingContext2D;
@@ -330,6 +349,7 @@ export class RemotePlayerManager {
       rec.isAlive = true;
       rec.deathT = 0;
       endCollapse(rec.collapse, rec.body);
+      resetBodyDyn(rec.dyn);
       rec.body.visible = true;
       rec.nameplate.visible = true;
       rec.healthBar.visible = true;
@@ -424,7 +444,10 @@ export class RemotePlayerManager {
       const prevZ = rec.group.position.z;
       // A fallen player's body stays where it dropped (their camera may be
       // spectating someone else across the map).
-      if (rec.isAlive && rec.posBuf.sample(renderTime, _interp)) {
+      if (rec.direct) {
+        rec.group.position.set(rec.direct.x, rec.direct.y, rec.direct.z);
+        rec.currentYaw = rec.direct.yaw;
+      } else if (rec.isAlive && rec.posBuf.sample(renderTime, _interp)) {
         rec.group.position.set(_interp.x, _interp.y, _interp.z);
         rec.currentYaw = _interp.yaw;       // already shortest-arc interpolated
       }
@@ -434,22 +457,60 @@ export class RemotePlayerManager {
       rec.stanceTurn += (turnTarget - rec.stanceTurn) * Math.min(1, delta * 8);
       rec.body.rotation.y = rec.currentYaw - rec.stanceTurn;
 
-      // Derived horizontal speed → drives stride length
-      const dx = rec.group.position.x - prevX;
-      const dz = rec.group.position.z - prevZ;
+      // Derived horizontal speed → drives stride length (a seated passenger
+      // is carried, not walking — the vehicle's motion must not stride them).
+      const dx = rec.seated ? 0 : rec.group.position.x - prevX;
+      const dz = rec.seated ? 0 : rec.group.position.z - prevZ;
       const frameSpeed = Math.sqrt(dx * dx + dz * dz) / delta;
       rec.smoothedSpeed += (frameSpeed - rec.smoothedSpeed) * Math.min(1, delta * 6);
 
       // ── 2. Walk / idle animation ───────────────────────────────────────
       if (rec.isAlive) {
         const moveGate = Math.min(1, rec.smoothedSpeed / 7); // 7 u/s ≈ run
-        const walkFreq = 4.0 + moveGate * 4.0;
-        rec.walkPhase += delta * walkFreq;
+        // Stride phase advances with DISTANCE (planted feet — a stopped body
+        // stops stepping), walk strides proportionally longer per metre than
+        // a sprint's (≈ the old 4→8 rad/s cadence at walk→run speed).
+        const stepDist = Math.sqrt(dx * dx + dz * dz);
+        rec.walkPhase += Math.min(stepDist, 2) * (1.9 - 0.75 * moveGate);
         rec.bobPhase += delta * (1.5 + moveGate * 0.5);
+
+        // Travel direction in the BODY frame → backpedal / side-step legs.
+        const by = rec.body.rotation.y;
+        const sbY = Math.sin(by), cbY = Math.cos(by);
+        if (frameSpeed > 0.6) {
+          const inv = 1 / Math.max(1e-4, Math.sqrt(dx * dx + dz * dz));
+          const f = (dx * sbY + dz * cbY) * inv;
+          const sd = (dx * cbY - dz * sbY) * inv;
+          const ka = Math.min(1, delta * 8);
+          rec.moveF += (f - rec.moveF) * ka;
+          rec.moveS += (sd - rec.moveS) * ka;
+        } else {
+          const ka = Math.min(1, delta * 4);
+          rec.moveF += (1 - rec.moveF) * ka;
+          rec.moveS += (0 - rec.moveS) * ka;
+        }
+
+        // Momentum: lean into starts, rock back on stops, bank into turns.
+        updateBodyDyn(rec.dyn, dx / delta, dz / delta, by, delta, AVATAR_DYN);
+        // + the gait: weight shifts over each planted foot (one roll per
+        // stride), and the body leans into a run (back on a backpedal).
+        const stepRoll = Math.sin(rec.walkPhase) * 0.035 * moveGate;
+        rec.body.rotation.x = rec.dyn.pitch + 0.08 * moveGate * rec.moveF;
+        rec.body.rotation.z = rec.dyn.roll + stepRoll;
+        if (rec.flinchT > 0) {
+          rec.flinchT = Math.max(0, rec.flinchT - delta);
+          const f = Math.sin((1 - rec.flinchT / 0.32) * Math.PI) * 0.2;
+          rec.body.rotation.x -= f * rec.flinchF;
+          rec.body.rotation.z += f * rec.flinchS;
+        }
+        // Sprinting (flat out, moving forward): the gun comes down to a
+        // low-ready carry and rises back to the aim as they slow.
+        const sprinting = moveGate > 0.9 && rec.moveF > 0.6 ? 1 : 0;
+        rec.sprint += (sprinting - rec.sprint) * Math.min(1, delta * (sprinting ? 4 : 7));
 
         // Crouch blend (snappy in, smooth out) + smoothed aim pitch from the
         // sender's camera pitch, so the avatar kneels and tracks its aim.
-        rec.crouchAmount += ((rec.data.crouch ? 1 : 0) - rec.crouchAmount) * Math.min(1, delta * 12);
+        rec.crouchAmount += ((rec.seated || rec.data.crouch ? 1 : 0) - rec.crouchAmount) * Math.min(1, delta * 12);
         const crouch = rec.crouchAmount;
         const targetPitch = THREE.MathUtils.clamp(rec.data.rotation?.x ?? 0, -0.7, 0.7);
         rec.aimPitch += (targetPitch - rec.aimPitch) * Math.min(1, delta * 12);
@@ -458,13 +519,16 @@ export class RemotePlayerManager {
         // Legs: hips swing, knees fold through the swing; a crouch folds both
         // and drops the pelvis by what the bent legs lose (AvatarMotion).
         rec.body.scale.setScalar(MODEL_SCALE);
-        const legDrop = driveAvatarLegs(rec.joints, rec.walkPhase, moveGate, crouch);
+        const legDrop = driveAvatarLegs(rec.joints, rec.walkPhase, moveGate, crouch, rec.moveF, rec.moveS);
 
         // The weapon is placed from the aim (pitch) and BOTH hands are
         // solved onto it with two-bone IK — strong hand on the grip, support
         // hand on the foregrip — so the gun points where they look and the
         // arms bend at the elbows like a real hold (see AvatarRig).
-        poseAvatarHold(rec.joints, rec.weaponGroup, rec.currentWeaponType, pitch, moveGate, rec.walkPhase, crouch);
+        const carryPitch = THREE.MathUtils.lerp(pitch, -0.55, rec.sprint * 0.85);
+        poseAvatarHold(rec.joints, rec.weaponGroup, rec.currentWeaponType, carryPitch, moveGate, rec.walkPhase, crouch);
+        // The head stays level while the body rolls through the stride.
+        rec.joints.headJoint.rotation.z = -rec.body.rotation.z * 0.75;
 
         // Head bob with footfalls (and idle breath when still)
         const bobAmp = (0.03 + moveGate * 0.12) * (1 - 0.4 * crouch);
@@ -518,6 +582,113 @@ export class RemotePlayerManager {
   }
 
   /**
+   * Story squad: drive an avatar directly. `feetY` is the ground (or seat)
+   * height under the avatar; `yaw` is the body yaw (model forward = +Z, so
+   * facing a direction (dx, dz) is atan2(dx, dz)); `pitch` aims the weapon.
+   */
+  setDirectPose(id: string, x: number, feetY: number, z: number, yaw: number, pitch = 0, seated = false): void {
+    const rec = this.players.get(id);
+    if (!rec) return;
+    if (!rec.direct) rec.direct = { x, y: feetY, z, yaw };
+    else { rec.direct.x = x; rec.direct.y = feetY; rec.direct.z = z; rec.direct.yaw = yaw; }
+    rec.seated = seated;
+    rec.data.rotation.x = pitch;
+  }
+
+  /** Story squad: health for the floating bar + the blood wounds (no network). */
+  setVitals(id: string, health: number, maxHealth: number): void {
+    const rec = this.players.get(id);
+    if (!rec) return;
+    rec.data.health = health;
+    rec.data.maxHealth = maxHealth;
+    if (rec.isAlive) this.refreshHealthBarIfNeeded(rec);
+  }
+
+  /** Story squad: knocked down (collapse) / back on their feet (revived). */
+  setDowned(id: string, downed: boolean): void {
+    const rec = this.players.get(id);
+    if (!rec) return;
+    if (downed && rec.isAlive) {
+      rec.isAlive = false;
+      rec.data.isAlive = false;
+      rec.deathT = 0;
+      startCollapse(rec.collapse, Math.random() < 0.65 ? 1 : -1, rec.weaponGroup, rec.group);
+    } else if (!downed && !rec.isAlive) {
+      rec.isAlive = true;
+      rec.data.isAlive = true;
+      rec.deathT = 0;
+      endCollapse(rec.collapse, rec.body);
+      resetBodyDyn(rec.dyn);
+      rec.body.visible = true;
+      rec.nameplate.visible = true;
+      rec.healthBar.visible = true;
+      (rec.nameplate.material as THREE.SpriteMaterial).opacity = 1;
+      (rec.healthBar.material as THREE.SpriteMaterial).opacity = 1;
+      rec.lastRenderedHealth = -1;
+      this.refreshHealthBarIfNeeded(rec);
+    }
+  }
+
+  /** Story squad: kneel (cover, reloading, reviving). */
+  setCrouch(id: string, on: boolean): void {
+    const rec = this.players.get(id);
+    if (rec) rec.data.crouch = on ? 1 : 0;
+  }
+
+  /** Story squad: stow the weapon (the driver's hands are on the wheel). */
+  setWeaponVisible(id: string, visible: boolean): void {
+    const rec = this.players.get(id);
+    if (rec?.weaponGroup) rec.weaponGroup.visible = visible;
+  }
+
+  /** Story squad: flinch away from a blow that came from (fromX, fromZ). */
+  flinch(id: string, fromX: number, fromZ: number): void {
+    const rec = this.players.get(id);
+    if (!rec || !rec.isAlive) return;
+    const dx = rec.group.position.x - fromX, dz = rec.group.position.z - fromZ;
+    const d = Math.hypot(dx, dz) || 1;
+    const by = rec.body.rotation.y;
+    // Push direction in the body frame: forward component tips the chest back.
+    rec.flinchF = (dx * Math.sin(by) + dz * Math.cos(by)) / d;
+    rec.flinchS = (dx * Math.cos(by) - dz * Math.sin(by)) / d;
+    rec.flinchT = 0.32;
+  }
+
+  /** Story squad: change the gun an avatar carries (rebuilds the held mesh only when it changes). */
+  setHeldWeapon(id: string, weapon: string): void {
+    const rec = this.players.get(id);
+    if (!rec) return;
+    const type = asWeaponType(weapon);
+    if (type === rec.currentWeaponType) return;
+    rec.data.currentWeapon = weapon;
+    this.swapWeapon(rec, type);
+  }
+
+  /** Show / hide one avatar (e.g. the player's own body outside first person). */
+  setAvatarVisible(id: string, visible: boolean): void {
+    const rec = this.players.get(id);
+    if (rec) rec.group.visible = visible;
+  }
+
+  /** Hide the floating name + health card (the player's own avatar). */
+  setNameplateVisible(id: string, visible: boolean): void {
+    const rec = this.players.get(id);
+    if (!rec) return;
+    rec.nameplate.visible = visible;
+    rec.healthBar.visible = visible;
+  }
+
+  /** The muzzle end of an avatar's held weapon in world space (squad tracers). */
+  getMuzzle(id: string, out: THREE.Vector3): boolean {
+    const rec = this.players.get(id);
+    if (!rec || !rec.weaponGroup) return false;
+    rec.weaponGroup.updateWorldMatrix(true, false);
+    // Held weapons are modelled barrel-forward along +Z (muzzle ≈ 1.4 out).
+    out.set(0, 0.04, 1.4).applyMatrix4(rec.weaponGroup.matrixWorld);
+    return true;
+  }
+
+  /**
    * Live blips for the tactical minimap — the smoothly-interpolated world
    * position (not the raw network snapshot) of every remote ally, plus their
    * player colour and alive flag. Cheap to call every frame.
@@ -543,6 +714,19 @@ export class RemotePlayerManager {
       if (!rec.isAlive) return;
       const p = rec.group.position;
       cb(rec.group, p.x, p.y, p.z);
+    });
+  }
+
+  /**
+   * Deathmatch hit testing: every live remote avatar's id, its RENDERED feet
+   * position (the interpolated avatar the shooter actually sees, not the raw
+   * newest packet) and its stance. Allocation-free.
+   */
+  forEachTarget(cb: (id: string, x: number, feetY: number, z: number, crouched: boolean) => void): void {
+    this.players.forEach((rec, id) => {
+      if (!rec.isAlive) return;
+      const p = rec.group.position;
+      cb(id, p.x, p.y, p.z, rec.data.crouch === 1);
     });
   }
 
@@ -716,6 +900,7 @@ export class RemotePlayerManager {
       case 'engineer':  modelRoot = buildEngineer(palette, materials); break;
       case 'phantom':   modelRoot = buildPhantom(palette, materials); break;
     }
+    sculptHumanoid(modelRoot);
     bodyWrap.add(modelRoot);
 
     // Pull joint refs that CharacterModels stashed for us.
@@ -773,6 +958,7 @@ export class RemotePlayerManager {
       rootMats.forEach((m) => materials.push(m));
     }
 
+    bodyWrap.rotation.order = 'YXZ';
     const rec: RemotePlayerRecord = {
       id: data.id,
       data,
@@ -803,7 +989,16 @@ export class RemotePlayerManager {
       bobPhase: Math.random() * Math.PI * 2,
       crouchAmount: 0,
       aimPitch: 0,
+      direct: null,
+      seated: false,
+      flinchT: 0,
+      flinchF: 0,
+      flinchS: 0,
       stanceTurn: 0,
+      dyn: newBodyDyn(),
+      moveF: 1,
+      moveS: 0,
+      sprint: 0,
       healthCanvas,
       healthCtx,
       healthTexture,

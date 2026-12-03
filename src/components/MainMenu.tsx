@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import {
   ChevronRight,
   Clapperboard,
@@ -23,6 +23,9 @@ import ProfileMenu from './ProfileMenu';
 import UserAvatar from './UserAvatar';
 import DailyChallengeCard from './DailyChallengeCard';
 import { computeRank, legacySoloRankXp } from '../utils/rankSystem';
+import { storyStore } from '../story/storySave';
+
+const subscribeStory = (l: () => void) => storyStore.subscribe(l);
 
 function countBits(value: number): number {
   let count = 0;
@@ -69,6 +72,8 @@ const GithubMark = ({ className }: { className?: string }) => (
 );
 
 const MainMenu = ({ onClassicMode, onMultiplayerMode, onTutorialMode, onSkillTree }: MainMenuProps) => {
+  // Once the campaign is finished, Solo is classic survival again.
+  const survivalUnlocked = useSyncExternalStore(subscribeStory, () => storyStore.isLoaded && storyStore.get().freePlay);
   const { isTouch } = useDeviceInfo();
   const [showSettings, setShowSettings] = useState(false);
   const [showCredits, setShowCredits] = useState(false);
@@ -162,7 +167,7 @@ const MainMenu = ({ onClassicMode, onMultiplayerMode, onTutorialMode, onSkillTre
       key: 'solo',
       icon: Swords,
       title: 'Solo',
-      desc: 'Survive endless waves alone',
+      desc: survivalUnlocked ? 'Survive endless waves alone' : 'Story campaign · The Long Signal',
       accent: 'emerald' as Accent,
       primary: true,
       onClick: onClassicMode,
@@ -286,7 +291,7 @@ const MainMenu = ({ onClassicMode, onMultiplayerMode, onTutorialMode, onSkillTre
                   </h1>
                   <div className={`aurora-rule mt-4 h-px w-56 bg-gradient-to-r from-emerald-300/70 via-cyan-300/40 to-transparent ${isTouch ? 'mx-auto md:mx-0' : 'mx-auto lg:mx-0'}`} />
                   <p className="font-hud mt-3 max-w-sm text-[12px] leading-relaxed tracking-wide text-white/70 sm:text-[13px]">
-                    Hold the forest against endless robot waves. Eight maps, eight weapons, one last stand.
+                    Eight Wardens, eight battlefields, one dead satellite still running its last order. Hold the forest — and decide who walks out.
                   </p>
                 </div>
 
@@ -495,12 +500,16 @@ const MainMenu = ({ onClassicMode, onMultiplayerMode, onTutorialMode, onSkillTre
               >
                 <a href="/guide" className="transition-colors hover:text-emerald-300">Guide</a>
                 <a href="/how-to-play" className="transition-colors hover:text-emerald-300">How to Play</a>
+                <a href="/controls" className="transition-colors hover:text-emerald-300">Controls</a>
                 <a href="/weapons" className="transition-colors hover:text-emerald-300">Weapons</a>
                 <a href="/characters" className="transition-colors hover:text-emerald-300">Classes</a>
                 <a href="/enemies" className="transition-colors hover:text-emerald-300">Robot Enemies</a>
                 <a href="/maps" className="transition-colors hover:text-emerald-300">Maps</a>
                 <a href="/multiplayer" className="transition-colors hover:text-emerald-300">Multiplayer</a>
+                <a href="/mobile" className="transition-colors hover:text-emerald-300">Mobile</a>
+                <a href="/system-requirements" className="transition-colors hover:text-emerald-300">Requirements</a>
                 <a href="/faq" className="transition-colors hover:text-emerald-300">FAQ</a>
+                <a href="/updates" className="transition-colors hover:text-emerald-300">Updates</a>
                 <a href="/about" className="transition-colors hover:text-emerald-300">About</a>
               </nav>
 

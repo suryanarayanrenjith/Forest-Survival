@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
+import { useLaneSlot, LANE_TRANSITION } from './hudLane';
 import { m } from 'motion/react';
 import { Award, Gift, X } from 'lucide-react';
 import type { Achievement } from '../utils/AchievementSystem';
@@ -44,7 +45,12 @@ const AchievementNotification = ({ achievement, index, onClose, isTouch = false 
   // (vitals moved bottom-left), while the right edge holds score + radar,
   // which these cards used to slide over. Touch: top-centre (the right edge
   // holds the control toggles) with a tighter stack.
-  const stackY = index * (isTouch ? 92 : 150);
+  const stackY = index * (isTouch ? 110 : 150);
+  // Its slot in a lane (hudLane): desktop heads the left column (the run-perk
+  // list stacks under the cards), touch joins the top-centre lane. The card's
+  // stack offset is part of its extent, so the slot covers the whole stack.
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const laneTop = useLaneSlot(isTouch ? 'top' : 'left', isTouch ? 'toast' : 'achievements', wrapRef, true, stackY);
   // Enter/exit along the dock edge: from the left on desktop, from above on touch.
   const away = isTouch ? { x: 0, y: stackY - 70 } : { x: -380, y: stackY };
 
@@ -53,11 +59,13 @@ const AchievementNotification = ({ achievement, index, onClose, isTouch = false 
     // its transform alone (an animated transform on the same element would
     // clobber a centring translate).
     <div
-      className={`pointer-events-none fixed ${isTouch ? 'inset-x-0 flex justify-center' : 'left-4'}`}
-      style={{ zIndex: 100 + index, top: isTouch ? 54 : 24 }}
+      ref={wrapRef}
+      className={`pointer-events-none fixed ${isTouch ? 'flex justify-center' : 'left-4'}`}
+      style={{ zIndex: 100 + index, top: laneTop, transition: LANE_TRANSITION, ...(isTouch ? { left: 'var(--lane-left, 0px)', right: 'var(--lane-right, 0px)' } : {}) }}
     >
       <m.div
-        className={`pointer-events-auto relative ${isTouch ? 'w-[min(90vw,340px)]' : 'w-[340px]'}`}
+        data-hud={isTouch ? 'lane-toast' : 'left-achievement'}
+        className={`pointer-events-auto relative ${isTouch ? 'w-[min(var(--lane-max-w,90vw),340px)]' : 'w-[340px]'}`}
         style={{ filter: `drop-shadow(0 10px 22px rgba(0,0,0,0.55)) drop-shadow(0 0 16px ${accent}33)` }}
         initial={{ ...away, opacity: 0, scale: 0.94 }}
         animate={{ x: 0, y: stackY, opacity: 1, scale: 1, transition: SPRING }}

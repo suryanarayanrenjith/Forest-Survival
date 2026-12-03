@@ -15,22 +15,22 @@
         xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">
   <url>
     <loc>https://forestsurvival.live/</loc>
-    <lastmod>2026-08-15</lastmod>
+    <lastmod>2026-12-02</lastmod>
     <image:image>
       <image:loc>https://forestsurvival.live/og-image.jpg</image:loc>
     </image:image>
   </url>
   <url>
     <loc>https://forestsurvival.live/guide</loc>
-    <lastmod>2026-10-30</lastmod>
+    <lastmod>2026-12-02</lastmod>
   </url>
   <url>
     <loc>https://forestsurvival.live/how-to-play</loc>
-    <lastmod>2026-10-30</lastmod>
+    <lastmod>2026-12-02</lastmod>
   </url>
   <url>
     <loc>https://forestsurvival.live/weapons</loc>
-    <lastmod>2026-10-30</lastmod>
+    <lastmod>2026-12-02</lastmod>
   </url>
   <url>
     <loc>https://forestsurvival.live/characters</loc>
@@ -38,27 +38,43 @@
   </url>
   <url>
     <loc>https://forestsurvival.live/enemies</loc>
-    <lastmod>2026-08-15</lastmod>
+    <lastmod>2026-12-02</lastmod>
   </url>
   <url>
     <loc>https://forestsurvival.live/maps</loc>
-    <lastmod>2026-08-15</lastmod>
+    <lastmod>2026-12-02</lastmod>
   </url>
   <url>
     <loc>https://forestsurvival.live/multiplayer</loc>
-    <lastmod>2026-10-30</lastmod>
+    <lastmod>2026-12-02</lastmod>
   </url>
   <url>
     <loc>https://forestsurvival.live/faq</loc>
-    <lastmod>2026-10-30</lastmod>
+    <lastmod>2026-12-02</lastmod>
+  </url>
+  <url>
+    <loc>https://forestsurvival.live/controls</loc>
+    <lastmod>2026-12-02</lastmod>
+  </url>
+  <url>
+    <loc>https://forestsurvival.live/mobile</loc>
+    <lastmod>2026-12-02</lastmod>
+  </url>
+  <url>
+    <loc>https://forestsurvival.live/system-requirements</loc>
+    <lastmod>2026-12-02</lastmod>
+  </url>
+  <url>
+    <loc>https://forestsurvival.live/updates</loc>
+    <lastmod>2026-12-02</lastmod>
   </url>
   <url>
     <loc>https://forestsurvival.live/about</loc>
-    <lastmod>2026-10-25</lastmod>
+    <lastmod>2026-12-02</lastmod>
   </url>
   <url>
     <loc>https://forestsurvival.live/trailer</loc>
-    <lastmod>2026-08-15</lastmod>
+    <lastmod>2026-12-02</lastmod>
     <video:video>
       <video:thumbnail_loc>https://forestsurvival.live/trailer-poster.jpg</video:thumbnail_loc>
       <video:title>Forest Survival — Official Trailer</video:title>

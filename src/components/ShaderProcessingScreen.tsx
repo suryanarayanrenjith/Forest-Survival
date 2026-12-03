@@ -29,7 +29,7 @@ const TIPS = [
   'Looted powers are held until you need them — press E to trigger one.',
   'Sprinting drains stamina. Let it refill before you need to break away.',
   'Press M to open the tactical radar.',
-  'New weapons unlock as your score climbs — switch with the number keys or the mouse wheel.',
+  'New weapons unlock as your score climbs — hold T for the weapon wheel, tap T to swap back to your last gun.',
   'Clearing a wave earns a mystery box perk.',
   'Robots too close? Press V for a melee strike.',
   'Wading through bushes slows you down — mind your footing when retreating.',

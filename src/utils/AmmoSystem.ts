@@ -5,8 +5,15 @@
  * Every weapon carries a MAGAZINE (what is loaded, sized by WEAPONS[k].maxAmmo
  * plus perks/mastery) and a RESERVE (the spare rounds a reload draws from, up
  * to a carry cap). Reloads move rounds reserve → magazine; nothing refills by
- * itself. Robots drop ammunition for the guns the player owns, and the drops
- * are deliberately LUCK, not a safety net:
+ * itself.
+ *
+ * SCAVENGED, NOT ISSUED (solo + multiplayer): every gun joins the loadout
+ * EMPTY — no magazine, no reserve. Only the starting sidearm carries one
+ * loaded magazine so a run can begin. Every other round is collected: robot
+ * drops, supply caches out in the world, airdrops, the Ammo power-up, and the
+ * Mystery Box (which hands its gun over loaded). The tutorial keeps unlimited
+ * practice ammo. Robots drop ammunition for the guns the player owns, and the
+ * drops are deliberately LUCK, not a safety net:
  *
  *   • DIFFICULTY SETS THE ODDS — each kill has one flat chance of an ammo box,
  *     fixed by the difficulty (Easy most, Hard least; Adaptive slides between
@@ -68,10 +75,12 @@ export interface AmmoDropRules {
   liveCap: number;
 }
 
+// Flat odds per difficulty (no pity, no need-scaling). Raised when guns
+// stopped arriving with spare rounds — every round is scavenged now.
 export const AMMO_DROP_RULES: Record<'easy' | 'medium' | 'hard', AmmoDropRules> = {
-  easy: { chance: 0.22, amountMult: 1.35, startMult: 1.4, liveCap: 6 },
-  medium: { chance: 0.16, amountMult: 1, startMult: 1, liveCap: 5 },
-  hard: { chance: 0.11, amountMult: 0.75, startMult: 0.75, liveCap: 4 },
+  easy: { chance: 0.32, amountMult: 1.35, startMult: 1.4, liveCap: 7 },
+  medium: { chance: 0.24, amountMult: 1, startMult: 1, liveCap: 6 },
+  hard: { chance: 0.17, amountMult: 0.75, startMult: 0.75, liveCap: 5 },
 };
 
 /** The live rules for a mode; Adaptive slides Easy (t 0, struggling) → Hard (t 1, dominating). */

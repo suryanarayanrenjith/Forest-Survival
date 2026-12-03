@@ -48,6 +48,7 @@
 import * as THREE from 'three';
 import { bakeCanvas, bakeTex, heightToNormal, makeCavityAO, grain, mottle, scratches, slats, rivet, surfaceSupersample } from './ProceduralSurface';
 import { injectWeatherCoat, coatKey } from './WeatherCoat';
+import { injectSurfaceWear } from './SurfaceWear';
 
 /**
  * Which surface a part is made of.
@@ -600,14 +601,46 @@ const NORMAL_SCALE: Record<RobotSurfaceKind, THREE.Vector2> = {
 // material in the game. See the header note: splitting this is how you get a
 // mid-fight compile stall.
 const _CAVITY_AO = makeCavityAO(0.34);
-// The map's weather coat (rain / dust / snow / ash / spores / wisps) rides
-// the SAME program (Medium+; see WeatherCoat.ts) — the key carries the run's
-// coat, so it is still exactly one armour program.
-const _ARMOUR_OBC = (shader: Parameters<typeof injectWeatherCoat>[0]) => {
-  _CAVITY_AO(shader);
-  injectWeatherCoat(shader, { space: 'world' });
+
+/**
+ * Field wear per surface (SurfaceWear.ts): painted plate chips to steel along
+ * its bevels and hazard paint chips hardest; cloth and concrete never show
+ * steel (edge 0) and only take grime. Passed as UNIFORMS, so every kind still
+ * shares the one armour program.
+ */
+const WEAR: Record<RobotSurfaceKind, { edge: { value: number }; grime: { value: number } }> = {
+  plate:      { edge: { value: 0.9 },  grime: { value: 0.8 } },
+  limb:       { edge: { value: 0.85 }, grime: { value: 0.85 } },
+  greeble:    { edge: { value: 0.7 },  grime: { value: 0.9 } },
+  cloth:      { edge: { value: 0 },    grime: { value: 0.55 } },
+  concrete:   { edge: { value: 0 },    grime: { value: 0.7 } },
+  steelPanel: { edge: { value: 0.55 }, grime: { value: 0.7 } },
+  rust:       { edge: { value: 0.3 },  grime: { value: 0.9 } },
+  hazard:     { edge: { value: 0.95 }, grime: { value: 0.7 } },
+  dish:       { edge: { value: 0.4 },  grime: { value: 0.5 } },
 };
-const _CACHE_KEY = () => 'robot_armour_v1' + coatKey();
+
+// The map's weather coat (rain / dust / snow / ash / spores / wisps) and the
+// field wear ride the SAME program (see WeatherCoat.ts / SurfaceWear.ts) — the
+// key carries the run's coat, and the per-kind wear is uniforms, so it is
+// still exactly one armour program. Wear goes in AFTER the coat so the coat
+// (snow, dust) covers the chips, not the other way round.
+type ArmourShader = Parameters<typeof injectWeatherCoat>[0];
+const _ARMOUR_OBC = new Map<RobotSurfaceKind, (shader: ArmourShader) => void>();
+function armourObc(kind: RobotSurfaceKind): (shader: ArmourShader) => void {
+  let f = _ARMOUR_OBC.get(kind);
+  if (!f) {
+    const w = WEAR[kind];
+    f = (shader) => {
+      _CAVITY_AO(shader);
+      injectWeatherCoat(shader, { space: 'world' });
+      injectSurfaceWear(shader, { space: 'world', edge: w.edge, grime: w.grime, dielectric: 'steel' });
+    };
+    _ARMOUR_OBC.set(kind, f);
+  }
+  return f;
+}
+const _CACHE_KEY = () => 'robot_armour_v2' + coatKey();
 
 /**
  * Attach an armour surface to an already-built MeshStandardMaterial.
@@ -632,7 +665,7 @@ export function applyRobotSurface(
   material.normalMap = maps.normal;
   material.normalScale = NORMAL_SCALE[kind];
   if (emissiveTextured) material.emissiveMap = maps.albedo;
-  material.onBeforeCompile = _ARMOUR_OBC;
+  material.onBeforeCompile = armourObc(kind);
   material.customProgramCacheKey = _CACHE_KEY;
   material.needsUpdate = true;
   return material;

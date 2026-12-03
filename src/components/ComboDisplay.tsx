@@ -1,6 +1,6 @@
-import { useState, useEffect, useRef, useSyncExternalStore } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Flame, Zap } from 'lucide-react';
-import { getBossBarBottom, subscribeBossBar } from './BossHealthBar';
+import { useLaneSlot, LANE_TRANSITION } from './hudLane';
 
 interface ComboDisplayProps {
   combo: number;
@@ -12,14 +12,15 @@ interface ComboDisplayProps {
   fpsVisible?: boolean;
 }
 
-const ComboDisplay = ({ combo, killStreak, visible, fpsVisible = false }: ComboDisplayProps) => {
+const ComboDisplay = ({ combo, killStreak, visible }: ComboDisplayProps) => {
   const [previousCombo, setPreviousCombo] = useState(combo);
   const [comboIncreased, setComboIncreased] = useState(false);
   const [showNotification, setShowNotification] = useState(false);
   const [fadeOut, setFadeOut] = useState(false);
   const hideTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // A live boss bar owns the slot under the FPS pill; the stack drops below it.
-  const bossBarBottom = useSyncExternalStore(subscribeBossBar, getBossBarBottom);
+  // Its slot in the top-centre lane (hudLane): under the boss bar, the big
+  // banner, the wave band and the power line — whichever are showing.
+  const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (combo > 0 || killStreak > 0) {
@@ -53,7 +54,9 @@ const ComboDisplay = ({ combo, killStreak, visible, fpsVisible = false }: ComboD
     setPreviousCombo(combo);
   }, [combo, previousCombo]);
 
-  if (!visible || !showNotification || (combo === 0 && killStreak === 0)) return null;
+  const shown = visible && showNotification && (combo > 0 || killStreak > 0);
+  const top = useLaneSlot('top', 'combo', rootRef, shown);
+  if (!shown) return null;
 
   const getComboTier = (c: number) => {
     if (c >= 20) return { label: 'Legendary', color: '#c084fc' };
@@ -74,8 +77,6 @@ const ComboDisplay = ({ combo, killStreak, visible, fpsVisible = false }: ComboD
 
   const tier = getComboTier(combo);
   const streakLabel = getStreakLabel(killStreak);
-  const baseTop = fpsVisible ? 48 : 12;
-  const top = bossBarBottom > 0 ? Math.max(baseTop, bossBarBottom + 6) : baseTop;
 
   return (
     // Top-centre notification lane: FPS pill (top-2, when enabled) → boss bar
@@ -83,9 +84,11 @@ const ComboDisplay = ({ combo, killStreak, visible, fpsVisible = false }: ComboD
     // the HEADSHOT pill and the HUD's own combo pill that used to fight over
     // it were removed.
     <div
-      className={`fixed left-1/2 -translate-x-1/2 z-40 pointer-events-none flex flex-col items-center gap-1.5
-        transition-all duration-400 ${fadeOut ? 'opacity-0 -translate-y-2' : 'opacity-100'}`}
-      style={{ top }}
+      ref={rootRef}
+      data-hud="lane-combo"
+      className={`fixed -translate-x-1/2 z-40 pointer-events-none flex flex-col items-center gap-1.5
+        ${fadeOut ? 'opacity-0' : 'opacity-100'}`}
+      style={{ top, left: 'var(--lane-cx, 50%)', transition: `${LANE_TRANSITION}, opacity 400ms ease` }}
     >
       {combo > 0 && (
         <div className="flex flex-col items-center hud-ink">

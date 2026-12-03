@@ -24,6 +24,13 @@ export interface ExplosiveBarrel {
   blastDamage: number;
   detonated: boolean;
   /**
+   * Chain-reaction fuse: when another blast queues this drum, it cooks off at
+   * this `performance.now()` time rather than on the very next frame — a short
+   * distance-scaled delay so a cluster RIPPLES (boom… boom-boom) like real
+   * sympathetic detonation instead of vanishing in one frame.
+   */
+  chainAt?: number;
+  /**
    * This drum was standing inside an ARK-07 relay field when the map was
    * built. Decades of the dead satellite's broadcast have cooked its contents
    * into something that is no longer an explosive — it is a warhead.

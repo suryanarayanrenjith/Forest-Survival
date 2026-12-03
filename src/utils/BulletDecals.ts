@@ -8,9 +8,10 @@ import type { MapType } from './MapSystem';
  * punches an oriented bullet-hole decal at the exact contact point — a dark
  * penetration core, a scorched rim, radiating cracks/splinters and a soft dust
  * halo, all tinted to the surface it hit (bark brown, stone grey, sand tan,
- * snow, charred basalt, violet earth…). The mark's SIZE + MOTIF track the gun:
- * a sniper blows a big cracked spall, a shotgun peppers small pocks, the pistol/
- * rifle/SMG leave clean holes.
+ * snow, charred basalt, violet earth…). The mark's SIZE + MOTIF track the gun —
+ * every weapon has its own (pistol puncture, SMG keyhole smear, rifle star
+ * fracture, minigun soot ring, shotgun pellet pocks, sniper crater, launcher
+ * scorch) — and a GLANCING round leaves a furrow rolled along its path.
  *
  * Runs on EVERY graphics tier (unlike the High/Ultra ambience) — it is cheap
  * enough: ONE procedural atlas texture + ONE shader program (per-decal material
@@ -44,8 +45,10 @@ export interface BulletDecalOptions {
   fadeDuration?: number;
 }
 
-const ATLAS_COLS = 2;
+// 4×2 atlas, one motif per gun (+ a glancing-hit gouge) — see getDecalAtlas.
+const ATLAS_COLS = 4;
 const ATLAS_ROWS = 2;
+const ATLAS_CELL = 192;
 
 let _sharedTexture: THREE.Texture | null = null;
 
@@ -69,18 +72,26 @@ const MAP_PALETTES: Record<MapType, SurfacePalette> = {
 };
 const DEFAULT_PALETTE = MAP_PALETTES.deep_forest;
 
-// ── Per-weapon mark profile: which atlas motif + base world size. ────────────
+// ── Per-weapon mark profile: which atlas motif + base world size. Every gun
+//    leaves its OWN mark — you can read what was fired at a wall from the
+//    holes in it. ────────────────────────────────────────────────────────────
 interface DecalProfile { cell: number; size: number; }
 const WEAPON_DECALS: Record<string, DecalProfile> = {
-  pistol:  { cell: 0, size: 0.30 },
-  rifle:   { cell: 0, size: 0.34 },
-  smg:     { cell: 0, size: 0.24 },
-  minigun: { cell: 0, size: 0.30 },
-  shotgun: { cell: 3, size: 0.26 }, // each pellet stamps one → a natural cluster
-  sniper:  { cell: 1, size: 0.62 }, // big cracked spall
-  launcher:{ cell: 1, size: 0.95 }, // scorch blast (from rocket impact)
+  pistol:  { cell: 0, size: 0.30 }, // small clean puncture
+  smg:     { cell: 1, size: 0.30 }, // keyhole + powder smear
+  rifle:   { cell: 2, size: 0.40 }, // spall rim + star fracture
+  minigun: { cell: 3, size: 0.38 }, // torn hole in a soot ring
+  shotgun: { cell: 4, size: 0.20 }, // one ragged pock per pellet → a spread
+  sniper:  { cell: 5, size: 0.66 }, // deep crater, long cracks
+  launcher:{ cell: 6, size: 1.05 }, // blast scorch
 };
 const DEFAULT_PROFILE: DecalProfile = { cell: 0, size: 0.30 };
+/** The glancing-hit furrow (rolled to the round's path, stretched along it). */
+const GOUGE_CELL = 7;
+/** Bark tint for maps whose 'cover' palette entry is NOT wood (walls/mesas/columns). */
+const BARK_TINT = 0x5a3f26;
+const METAL_TINT = 0x5e6266;
+export type DecalSurface = 'ground' | 'cover' | 'rock' | 'wood' | 'metal';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Procedural bullet-impact ATLAS (2×2). Drawn in NEUTRAL grey/white so the
@@ -137,15 +148,15 @@ function drawHole(
 
 function drawCrack(
   ctx: CanvasRenderingContext2D,
-  cx: number, cy: number, a: number, len: number,
+  cx: number, cy: number, a: number, len: number, s = 1,
 ): void {
   ctx.save();
   ctx.lineCap = 'round';
   ctx.strokeStyle = `rgba(8,6,5,${0.45 + Math.random() * 0.3})`;
-  ctx.lineWidth = 0.8 + Math.random() * 1.6;
+  ctx.lineWidth = (0.8 + Math.random() * 1.6) * s;
   ctx.beginPath();
-  let x = cx + Math.cos(a) * 6;
-  let y = cy + Math.sin(a) * 6;
+  let x = cx + Math.cos(a) * 6 * s;
+  let y = cy + Math.sin(a) * 6 * s;
   ctx.moveTo(x, y);
   let aa = a;
   const segs = 2 + ((Math.random() * 3) | 0);
@@ -162,10 +173,10 @@ function drawCrack(
 
 function getDecalAtlas(): THREE.Texture {
   if (_sharedTexture) return _sharedTexture;
-  const cell = 128;
-  const size = cell * 2;
+  const cell = ATLAS_CELL;
   const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = size;
+  canvas.width = cell * ATLAS_COLS;
+  canvas.height = cell * ATLAS_ROWS;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     _sharedTexture = new THREE.DataTexture(new Uint8Array([0, 0, 0, 180]), 1, 1, THREE.RGBAFormat);
@@ -173,47 +184,163 @@ function getDecalAtlas(): THREE.Texture {
     return _sharedTexture;
   }
   const LX = -0.7, LY = -0.7;
+  const S = cell / 128; // motifs were authored on a 128 px cell
   const center = (col: number, row: number) => ({ cx: col * cell + cell / 2, cy: row * cell + cell / 2 });
+  const fleck = (cx: number, cy: number, n: number, rMin: number, rMax: number, a0 = 0.35, a1 = 0.75) => {
+    for (let k = 0; k < n; k++) {
+      const a = Math.random() * Math.PI * 2;
+      const d = (rMin + Math.random() * (rMax - rMin)) * S;
+      ctx.fillStyle = `rgba(14,11,9,${a0 + Math.random() * (a1 - a0)})`;
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, (0.8 + Math.random() * 1.8) * S, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  };
+  // Irregular chipped-away rim (spall): a jagged polygon of lighter, freshly
+  // exposed material around the hole — what separates a rifle round's crater
+  // from a clean pistol puncture.
+  const spall = (cx: number, cy: number, r0: number, r1: number, alpha: number) => {
+    ctx.fillStyle = `rgba(206,198,184,${alpha})`;
+    ctx.beginPath();
+    const n = 11 + ((Math.random() * 5) | 0);
+    for (let k = 0; k <= n; k++) {
+      const a = (k / n) * Math.PI * 2;
+      const r = (r0 + Math.random() * (r1 - r0)) * S;
+      const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
+      if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.fill();
+  };
+  const ring = (cx: number, cy: number, r0: number, r1: number, rgba: string) => {
+    const g = ctx.createRadialGradient(cx, cy, r0 * S, cx, cy, r1 * S);
+    g.addColorStop(0, rgba.replace('A', '0'));
+    g.addColorStop(0.55, rgba.replace('A', '1'));
+    g.addColorStop(1, rgba.replace('A', '0'));
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(cx, cy, r1 * S, 0, Math.PI * 2); ctx.fill();
+  };
+  const crack = (cx: number, cy: number, a: number, len: number) => drawCrack(ctx, cx, cy, a, len * S, S);
 
-  // Cell 0 (0,0): clean single hole (pistol / rifle / SMG / minigun).
+  // 0 · PISTOL — a small, clean, round puncture; a couple of hairline cracks.
   {
     const { cx, cy } = center(0, 0);
-    drawHole(ctx, cx, cy, 30, LX, LY);
-    for (let k = 0; k < 3; k++) drawCrack(ctx, cx, cy, Math.random() * Math.PI * 2, 14 + Math.random() * 14);
+    drawHole(ctx, cx, cy, 20 * S, LX, LY);
+    for (let k = 0; k < 3; k++) crack(cx, cy, Math.random() * Math.PI * 2, 9 + Math.random() * 8);
   }
-
-  // Cell 1 (1,0): large cracked spall (sniper / launcher scorch).
+  // 1 · SMG — a smaller hole dragged into a short keyhole by a fast, light
+  // round, with a powder smear trailing off one side and two satellite chips.
   {
     const { cx, cy } = center(1, 0);
-    drawHole(ctx, cx, cy, 40, LX, LY);
-    for (let k = 0; k < 9; k++) drawCrack(ctx, cx, cy, (k / 9) * Math.PI * 2 + Math.random() * 0.5, 28 + Math.random() * 22);
-    // Extra outer scorch ring for the heavy impact.
-    const g = ctx.createRadialGradient(cx, cy, 30, cx, cy, 58);
-    g.addColorStop(0, 'rgba(20,16,13,0.0)');
-    g.addColorStop(0.7, 'rgba(20,16,13,0.28)');
-    g.addColorStop(1, 'rgba(20,16,13,0)');
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(1.55, 0.8);
+    const g = ctx.createRadialGradient(10 * S, 0, 0, 10 * S, 0, 30 * S);
+    g.addColorStop(0, 'rgba(24,20,17,0.5)');
+    g.addColorStop(1, 'rgba(24,20,17,0)');
     ctx.fillStyle = g;
-    ctx.beginPath(); ctx.arc(cx, cy, 58, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(10 * S, 0, 30 * S, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    drawHole(ctx, cx - 6 * S, cy, 16 * S, LX, LY);
+    drawHole(ctx, cx + 10 * S, cy + 2 * S, 7 * S, LX, LY);
+    fleck(cx, cy, 7, 14, 30);
   }
-
-  // Cell 2 (0,1): splinter burst (angled / wood shatter look).
+  // 2 · RIFLE — a mid-size crater with a chipped spall rim and a sharp
+  // star fracture (high-velocity rounds shatter the surface around them).
+  {
+    const { cx, cy } = center(2, 0);
+    spall(cx, cy, 20, 30, 0.42);
+    drawHole(ctx, cx, cy, 24 * S, LX, LY);
+    const arms = 5 + ((Math.random() * 2) | 0);
+    for (let k = 0; k < arms; k++) crack(cx, cy, (k / arms) * Math.PI * 2 + Math.random() * 0.4, 24 + Math.random() * 16);
+    fleck(cx, cy, 6, 26, 44);
+  }
+  // 3 · MINIGUN — a torn hole inside a heavy soot ring (hot, sustained fire)
+  // with a halo of fragment pits thrown out round it.
+  {
+    const { cx, cy } = center(3, 0);
+    ring(cx, cy, 16, 46, 'rgba(12,10,8,A)');
+    drawHole(ctx, cx, cy, 25 * S, LX, LY);
+    for (let k = 0; k < 4; k++) crack(cx, cy, Math.random() * Math.PI * 2, 14 + Math.random() * 12);
+    fleck(cx, cy, 16, 22, 50, 0.4, 0.85);
+  }
+  // 4 · SHOTGUN PELLET — one small, ragged pock (each pellet stamps its own,
+  // so a blast leaves a natural spread pattern on the wall).
   {
     const { cx, cy } = center(0, 1);
-    drawHole(ctx, cx, cy, 26, LX, LY);
-    for (let k = 0; k < 12; k++) {
-      const a = Math.random() * Math.PI * 2;
-      drawCrack(ctx, cx, cy, a, 24 + Math.random() * 30);
-    }
+    spall(cx, cy, 13, 19, 0.3);
+    drawHole(ctx, cx, cy, 15 * S, LX, LY);
+    fleck(cx, cy, 4, 16, 26);
   }
-
-  // Cell 3 (1,1): pock cluster (shotgun peppering / stray fragments).
+  // 5 · SNIPER — a big, deep crater: wide spall, long radial cracks and an
+  // outer pressure ring where the surface buckled.
   {
     const { cx, cy } = center(1, 1);
-    const pocks = 5 + ((Math.random() * 3) | 0);
-    for (let k = 0; k < pocks; k++) {
-      const a = Math.random() * Math.PI * 2;
-      const d = Math.random() * 40;
-      drawHole(ctx, cx + Math.cos(a) * d, cy + Math.sin(a) * d, 8 + Math.random() * 12, LX, LY);
+    ring(cx, cy, 34, 60, 'rgba(20,16,13,A)');
+    spall(cx, cy, 30, 44, 0.45);
+    drawHole(ctx, cx, cy, 38 * S, LX, LY);
+    for (let k = 0; k < 9; k++) crack(cx, cy, (k / 9) * Math.PI * 2 + Math.random() * 0.5, 30 + Math.random() * 22);
+    fleck(cx, cy, 10, 40, 58);
+  }
+  // 6 · LAUNCHER — a blast scorch, not a hole: a soot starburst with streaks
+  // flung radially by the pressure wave.
+  {
+    const { cx, cy } = center(2, 1);
+    ring(cx, cy, 0, 58, 'rgba(10,8,7,A)');
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (let k = 0; k < 22; k++) {
+      const a = (k / 22) * Math.PI * 2 + Math.random() * 0.2;
+      const l0 = 10 * S, l1 = (38 + Math.random() * 24) * S;
+      ctx.strokeStyle = `rgba(10,8,7,${0.25 + Math.random() * 0.35})`;
+      ctx.lineWidth = (2 + Math.random() * 4) * S;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * l0, cy + Math.sin(a) * l0);
+      ctx.lineTo(cx + Math.cos(a) * l1, cy + Math.sin(a) * l1);
+      ctx.stroke();
+    }
+    ctx.restore();
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, 22 * S);
+    g.addColorStop(0, 'rgba(6,5,4,0.85)');
+    g.addColorStop(1, 'rgba(6,5,4,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(cx, cy, 22 * S, 0, Math.PI * 2); ctx.fill();
+  }
+  // 7 · GOUGE — a round that struck at a glancing angle and skipped: a long
+  // torn furrow (drawn along +X; the decal is rolled to the round's path),
+  // deepest where it bit in, a spray of chips thrown forward of it.
+  {
+    const { cx, cy } = center(3, 1);
+    ctx.save();
+    ctx.translate(cx, cy);
+    // Furrow body: dark, tapering from the entry bite (left) to the exit.
+    const len = 52 * S;
+    ctx.fillStyle = 'rgba(160,152,138,0.32)';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, len, 13 * S, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-len * 0.85, 0);
+    ctx.quadraticCurveTo(-len * 0.2, -9 * S, len * 0.9, -1.5 * S);
+    ctx.quadraticCurveTo(-len * 0.2, 8 * S, -len * 0.85, 0);
+    const fg = ctx.createLinearGradient(-len, 0, len, 0);
+    fg.addColorStop(0, 'rgba(8,6,5,0.95)');
+    fg.addColorStop(0.55, 'rgba(14,11,9,0.8)');
+    fg.addColorStop(1, 'rgba(20,16,13,0.15)');
+    ctx.fillStyle = fg;
+    ctx.fill();
+    // Torn upper lip catching the light.
+    ctx.strokeStyle = 'rgba(226,218,202,0.45)';
+    ctx.lineWidth = 1.6 * S;
+    ctx.beginPath();
+    ctx.moveTo(-len * 0.7, -5 * S);
+    ctx.quadraticCurveTo(-len * 0.1, -10 * S, len * 0.75, -3 * S);
+    ctx.stroke();
+    ctx.restore();
+    for (let k = 0; k < 9; k++) {
+      ctx.fillStyle = `rgba(14,11,9,${0.3 + Math.random() * 0.4})`;
+      ctx.beginPath();
+      ctx.arc(cx + (24 + Math.random() * 34) * S, cy + (Math.random() - 0.5) * 26 * S, (0.8 + Math.random() * 1.6) * S, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
 
@@ -253,6 +380,7 @@ export class BulletDecalSystem {
   private readonly _quat = new THREE.Quaternion();
   private readonly _roll = new THREE.Quaternion();
   private readonly _col = new THREE.Color();
+  private readonly _g = new THREE.Vector3();
   private static readonly _WORLD_UP = new THREE.Vector3(0, 1, 0);
   private static readonly _WORLD_FWD = new THREE.Vector3(0, 0, 1);
   private static readonly _Z = new THREE.Vector3(0, 0, 1);
@@ -297,13 +425,23 @@ export class BulletDecalSystem {
   /** Point the tints at the active map (call once at scene init). */
   configure(map: MapType): void {
     this.palette = MAP_PALETTES[map] ?? DEFAULT_PALETTE;
+    this.woodIsCover = map !== 'military_outpost' && map !== 'desert_canyon' && map !== 'ancient_ruins';
   }
 
-  private tintFor(surface: 'ground' | 'cover' | 'rock'): number {
+  /** The surface colour a mark / impact puff takes on this map. */
+  tint(surface: DecalSurface): number {
     if (surface === 'ground') return this.palette.ground;
     if (surface === 'cover') return this.palette.cover;
+    if (surface === 'metal') return METAL_TINT;
+    if (surface === 'wood') {
+      // The map's 'cover' entry IS bark on the wooded maps; the outpost /
+      // canyon / ruins 'cover' is concrete / sandstone / stone, so their
+      // trees take a plain bark tint.
+      return this.woodIsCover ? this.palette.cover : BARK_TINT;
+    }
     return this.palette.rock;
   }
+  private woodIsCover = true;
 
   private obtain(): LiveDecal {
     const pooled = this.pool.pop();
@@ -331,7 +469,10 @@ export class BulletDecalSystem {
     worldPos: THREE.Vector3,
     outwardNormal: THREE.Vector3,
     weaponKey: string,
-    surface: 'ground' | 'cover' | 'rock',
+    surface: DecalSurface,
+    /** The round's travel direction — passed ONLY for a glancing hit: the
+     *  mark becomes a furrow rolled along the round's path. */
+    grazeDir?: THREE.Vector3,
   ): void {
     this._pos.copy(worldPos);
     this._nrm.copy(outwardNormal);
@@ -348,7 +489,14 @@ export class BulletDecalSystem {
     }
 
     const profile = WEAPON_DECALS[weaponKey] ?? DEFAULT_PROFILE;
-    decal.mesh.geometry = this.geos[profile.cell] ?? this.geos[0];
+    // Glancing hit → the furrow, aligned to the path along the surface.
+    let gouge = false;
+    if (grazeDir) {
+      this._g.copy(grazeDir).addScaledVector(this._nrm, -grazeDir.dot(this._nrm));
+      gouge = this._g.lengthSq() > 1e-6;
+      if (gouge) this._g.normalize();
+    }
+    decal.mesh.geometry = this.geos[gouge ? GOUGE_CELL : profile.cell] ?? this.geos[0];
 
     // Orient: +Z along the surface normal, +Y rolled toward world-up projected
     // on the surface so the baked top-left key light reads as a real crater.
@@ -356,18 +504,26 @@ export class BulletDecalSystem {
     if (Math.abs(this._up.dot(this._nrm)) > 0.985) this._up.copy(BulletDecalSystem._WORLD_FWD);
     this._x.crossVectors(this._up, this._nrm).normalize();
     this._y.crossVectors(this._nrm, this._x).normalize();
+    if (gouge) {
+      // +X runs along the round's path (the atlas furrow is drawn along +X).
+      this._x.copy(this._g);
+      this._y.crossVectors(this._nrm, this._x).normalize();
+    }
     this._basis.makeBasis(this._x, this._y, this._nrm);
     this._quat.setFromRotationMatrix(this._basis);
-    this._roll.setFromAxisAngle(BulletDecalSystem._Z, Math.random() * Math.PI * 2);
-    this._quat.multiply(this._roll);
+    if (!gouge) {
+      this._roll.setFromAxisAngle(BulletDecalSystem._Z, Math.random() * Math.PI * 2);
+      this._quat.multiply(this._roll);
+    }
 
     const scale = profile.size * (0.85 + Math.random() * 0.4);
     decal.mesh.position.copy(this._pos).addScaledVector(this._nrm, 0.01);
     decal.mesh.quaternion.copy(this._quat);
-    decal.mesh.scale.setScalar(scale);
+    if (gouge) decal.mesh.scale.set(scale * 1.9, scale * 0.8, 1);
+    else decal.mesh.scale.setScalar(scale);
     decal.mesh.updateMatrix();
 
-    this._col.setHex(this.tintFor(surface));
+    this._col.setHex(this.tint(surface));
     decal.mat.color.copy(this._col);
     decal.baseOpacity = 0.82 + Math.random() * 0.14;
     decal.mat.opacity = 0; // fades in over the first fraction of a second

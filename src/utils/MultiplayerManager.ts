@@ -77,9 +77,20 @@ export interface EnemyWire {
   bz?: number;
 }
 
+/**
+ * Match type the host picks in the lobby:
+ *  • coop       — everyone vs the robot waves
+ *  • survival   — Last Man Standing vs the waves (most kills wins)
+ *  • deathmatch — free-for-all PvP: no robots, scavenge ammo, respawn, first
+ *                 to DEATHMATCH_KILL_LIMIT eliminations (or most at the clock)
+ */
+export type MatchMode = 'coop' | 'survival' | 'deathmatch';
+/** Eliminations that win a deathmatch. */
+export const DEATHMATCH_KILL_LIMIT = 20;
+
 export interface GameState {
   players: Map<string, PlayerData>;
-  gameMode: 'coop' | 'survival';
+  gameMode: MatchMode;
   timeLimit?: number; // seconds
   startTime?: number;
   hostId: string;
@@ -148,7 +159,12 @@ export type NetworkMessage =
   // velocity. Every client flies and detonates its own copy for the visuals;
   // only the thrower's client applies damage (guests via enemy_hit).
   | { type: 'grenade_throw'; playerId: string; kind: number; ox: number; oy: number; oz: number; vx: number; vy: number; vz: number; fz?: number }
-  | { type: 'player_killed'; victimId: string; victimName: string; victimColor: number; killerId: string; killerName: string; weapon: string; timestamp: number }
+  // `killerId` is always the SENDER (the host binds it to the connection).
+  // Robot deaths: the victim reports itself, killerName = the robot. PvP
+  // deaths: the victim reports itself too (it alone knows its true health)
+  // and `creditId` names the player who landed the killing shot — the host
+  // re-derives that player's name from the roster.
+  | { type: 'player_killed'; victimId: string; victimName: string; victimColor: number; killerId: string; killerName: string; weapon: string; timestamp: number; creditId?: string }
   | { type: 'chat_message'; playerId: string; playerName: string; playerColor: number; message: string; messageType: 'chat' | 'emote'; timestamp: number }
   | { type: 'heartbeat'; playerId: string; timestamp: number };
 
@@ -339,7 +355,7 @@ function sanitizeGameState(value: unknown, expectedHostId: string): Partial<Seri
   const state: Partial<SerializedGameState> = {
     players,
     hostId,
-    gameMode: value.gameMode === 'survival' ? 'survival' : 'coop',
+    gameMode: value.gameMode === 'survival' || value.gameMode === 'deathmatch' ? value.gameMode : 'coop',
   };
   // Optional fields: the host always sends the keys, with `undefined` when a
   // setting is unset (e.g. a match with no time limit) — and PeerJS's
@@ -413,6 +429,8 @@ export class MultiplayerManager {
   // match. The host gates its enemy-sync stream on this so it never floods
   // a guest that's still warming up. Cleared at the start of every match.
   private readyPeers: Set<string> = new Set();
+  /** Host: a match's game_over has already been broadcast. */
+  private matchEnded = false;
 
   // Host-side anti-cheat movement tracker (per guest). Holds the last accepted
   // position + a strike counter so a one-off lag spike never ejects a legit
@@ -934,6 +952,7 @@ export class MultiplayerManager {
           if (wasAlive && !player.isAlive) {
             this.checkGameOver();
           }
+          this.checkDeathmatchWin();
         }
 
         // Forward to registered handlers so leaderboards / HUDs reflect a
@@ -1170,6 +1189,8 @@ export class MultiplayerManager {
         const victimColor = finiteBetween(message.victimColor, 0, 0xffffff);
         const timestamp = finiteBetween(message.timestamp, 0, Number.MAX_SAFE_INTEGER);
         if (!killerId || !victimId || !killerName || !victimName || !weapon || victimColor === null || timestamp === null) return;
+        let creditId = message.creditId === undefined || message.creditId === null
+          ? undefined : boundedString(message.creditId, MAX_PEER_ID_LENGTH) ?? undefined;
         let safeKillerName = killerName;
         let safeVictimName = victimName;
         let safeVictimColor = victimColor;
@@ -1189,6 +1210,15 @@ export class MultiplayerManager {
           safeKillerName = killer.name;
           safeVictimName = victim.name;
           safeVictimColor = victim.color;
+          // A PvP credit must name a real player other than the reporter.
+          if (creditId !== undefined) {
+            const credited = creditId === this.localPlayer.id ? this.localPlayer : this.remotePlayers.get(creditId);
+            if (!credited || creditId === conn.peer || victimId !== conn.peer) creditId = undefined;
+            else safeKillerName = credited.name;
+          } else if (victimId === conn.peer && killerId === conn.peer) {
+            // A robot kill self-report: keep the robot's label.
+            safeKillerName = killerName;
+          }
         } else if (!this.isHostConnection(conn)) {
           return;
         }
@@ -1196,6 +1226,7 @@ export class MultiplayerManager {
           type: 'player_killed', killerId, victimId,
           killerName: safeKillerName, victimName: safeVictimName,
           weapon, victimColor: clamp(safeVictimColor, 0, 0xffffff), timestamp,
+          ...(creditId !== undefined ? { creditId } : {}),
         };
         if (this.isHost) this.broadcastMessage(killedMessage, conn.peer);
         this.messageHandlers.get('player_killed')?.forEach((handler) => handler(killedMessage));
@@ -1473,6 +1504,7 @@ export class MultiplayerManager {
   incrementKills() {
     this.localPlayer.kills++;
     this.updateLocalPlayer({ kills: this.localPlayer.kills });
+    this.checkDeathmatchWin();
 
     this.broadcastMessage({
       type: 'enemy_killed',
@@ -1609,8 +1641,29 @@ export class MultiplayerManager {
     return null;
   }
 
+  /** Host: end a deathmatch the moment someone reaches the kill limit. */
+  private checkDeathmatchWin() {
+    if (!this.isHost || !this.gameState || this.gameState.gameMode !== 'deathmatch') return;
+    for (const pl of this.gameState.players.values()) {
+      if (pl.kills >= DEATHMATCH_KILL_LIMIT) { this.endMatch(); return; }
+    }
+  }
+
+  /** Host: broadcast the final standings (most kills wins, score breaks ties). */
+  endMatch() {
+    if (!this.isHost || !this.gameState || this.matchEnded) return;
+    this.matchEnded = true;
+    const allPlayers = Array.from(this.gameState.players.values());
+    const winner = [...allPlayers].sort((a, b) => (b.kills - a.kills) || (b.score - a.score))[0];
+    if (!winner) return;
+    const gameOverMessage = { type: 'game_over' as const, winnerId: winner.id, finalStats: allPlayers };
+    this.broadcastMessage(gameOverMessage);
+    this.messageHandlers.get('game_over')?.forEach((handler) => handler(gameOverMessage));
+  }
+
   private checkGameOver() {
     if (!this.gameState) return;
+    if (this.gameState.gameMode === 'deathmatch') return;
 
     const allPlayers = Array.from(this.gameState.players.values());
     const alivePlayers = allPlayers.filter(p => p.isAlive);
@@ -1742,6 +1795,37 @@ export class MultiplayerManager {
     });
   }
 
+  /** PvP: this client's round struck `targetId` for `damage`. The target's own
+   *  client applies it (it alone knows its true health). */
+  sendPlayerShot(targetId: string, damage: number): void {
+    this.broadcastMessage({ type: 'player_shot', shooterId: this.localPlayer.id, targetId, damage });
+  }
+
+  /** PvP: the LOCAL player died to `creditId`'s fire — announce it with the credit. */
+  broadcastPvpDeath(creditId: string, weapon: string): void {
+    const credited = this.remotePlayers.get(creditId);
+    const msg = {
+      type: 'player_killed' as const,
+      killerId: this.localPlayer.id,
+      killerName: credited?.name ?? 'Player',
+      victimId: this.localPlayer.id,
+      victimName: this.localPlayer.name,
+      victimColor: this.localPlayer.color,
+      weapon,
+      timestamp: Date.now(),
+      creditId,
+    };
+    this.broadcastMessage(msg);
+    this.messageHandlers.get('player_killed')?.forEach((handler) => handler(msg));
+  }
+
+  /** Deathmatch respawn: position + full health + alive in ONE packet, so the
+   *  host's movement check sees the dead→alive flip, not a teleport. */
+  respawnLocalPlayer(position: { x: number; y: number; z: number }, health: number): void {
+    this.localPlayer.isAlive = true;
+    this.updateLocalPlayer({ position: { x: q2(position.x), y: q2(position.y), z: q2(position.z) }, health, isAlive: true });
+  }
+
   broadcastKill(killerName: string, victimId: string, victimName: string, victimColor: number, weapon: string) {
     const msg = {
       type: 'player_killed' as const,
@@ -1764,7 +1848,7 @@ export class MultiplayerManager {
   }
 
   startGame(
-    gameMode: 'coop' | 'survival',
+    gameMode: MatchMode,
     timeLimit?: number,
     map?: string,
     difficulty?: 'easy' | 'medium' | 'hard' | 'adaptive',
@@ -1779,6 +1863,7 @@ export class MultiplayerManager {
     // resumes (they each re-run warmup on game_start).
     this.readyPeers.clear();
     this.antiCheat.clear();
+    this.matchEnded = false;
 
     this.gameState.gameMode = gameMode;
     this.gameState.timeLimit = timeLimit;

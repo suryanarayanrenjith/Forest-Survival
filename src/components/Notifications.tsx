@@ -1,18 +1,35 @@
-import { ChevronsUp, Hand, Sparkles } from 'lucide-react';
+import { useRef } from 'react';
 import { AnimatePresence, m } from 'motion/react';
+import { useLaneSlot, LANE_TRANSITION } from './hudLane';
 
 interface NotificationsProps {
   showWaveComplete: boolean;
   powerUpMessage?: string;
-  /** Total lifetime of the pill in ms — drives the self-collapsing keyframe. */
+  /** Total lifetime of the callout in ms — drives the self-collapsing keyframe. */
   powerUpMessageMs?: number;
-  /** Bumped per message so React remounts the pill and replays the animation. */
+  /** Bumped per message so React remounts the callout and replays the animation. */
   powerUpMessageKey?: number;
-  /** 'warn' = something was refused (amber, hand icon) — e.g. left hand busy. */
+  /** 'warn' = something was refused (amber) — e.g. left hand busy. */
   powerUpMessageTone?: 'info' | 'warn';
   t: (key: string) => string;
+  /** Touch: the callout sits higher (the thumbs own the bottom band). */
+  isTouch?: boolean;
 }
 
+/** Leading emoji / pictographs on a message (the art direction drops them). */
+const LEADING_SYMBOLS = /^(?:\p{Extended_Pictographic}|[←-⇿☀-➿]|️|‍|\s)+/u;
+/** A message that opens with a warning / lock symbol reads as a refusal. */
+const WARN_SYMBOLS = /^[\s]*(?:⚠|🔒|⛔|✖)/u;
+
+/**
+ * In-run callouts.
+ *
+ *  • WAVE CLEARED — a cinematic band across the upper third (hairline frame,
+ *    centre-out reveal), the same language as the top banner.
+ *  • The CALLOUT (every showPowerMessage) — one line of tracked caps on a
+ *    soft band that fades out at both ends, with a short accent tick. No
+ *    boxed pill, no emoji: the old decorations are stripped at render time.
+ */
 const Notifications = ({
   showWaveComplete,
   powerUpMessage,
@@ -20,78 +37,107 @@ const Notifications = ({
   powerUpMessageKey = 0,
   powerUpMessageTone = 'info',
   t,
+  isTouch = false,
 }: NotificationsProps) => {
-  const warn = powerUpMessageTone === 'warn';
+  const raw = powerUpMessage ?? '';
+  const warn = powerUpMessageTone === 'warn' || WARN_SYMBOLS.test(raw);
+  const text = raw.replace(LEADING_SYMBOLS, '');
+  const accent = warn ? '#ffb265' : '#2ee8b4';
+  // Both live in a lane (hudLane): the wave band stacks under the top banner
+  // (a mystery-box gun lands exactly as a wave clears); the callout rides the
+  // bottom lane above the ability bar + tutorial card on desktop, and the end
+  // of the top lane on touch (the thumbs own the bottom).
+  const waveRef = useRef<HTMLDivElement>(null);
+  const calloutRef = useRef<HTMLDivElement>(null);
+  const waveTop = useLaneSlot('top', 'wave', waveRef, showWaveComplete);
+  const calloutOffset = useLaneSlot(isTouch ? 'top' : 'bottom', 'callout', calloutRef, !!text);
   return (
     <>
-      {/* Wave Complete — springs in and glides back OUT (AnimatePresence), the
-          chevrons punch up as it lands. Centred by flexbox on a static layer
-          so Motion owns the card's transform alone. */}
       <AnimatePresence>
         {showWaveComplete && (
-          <div key="wave-complete" className="pointer-events-none absolute inset-0 flex items-center justify-center">
+          <div key="wave-complete" ref={waveRef} className="pointer-events-none fixed flex justify-center" style={{ top: waveTop, left: 'var(--lane-left, 0px)', right: 'var(--lane-right, 0px)', transition: LANE_TRANSITION }}>
             <m.div
-              className="text-center"
-              initial={{ opacity: 0, scale: 0.86, y: 18 }}
-              animate={{ opacity: 1, scale: 1, y: 0, transition: { type: 'spring', stiffness: 340, damping: 24 } }}
-              exit={{ opacity: 0, scale: 1.04, y: -12, transition: { duration: 0.28, ease: [0.4, 0, 1, 1] } }}
+              data-hud="lane-wave"
+              className="relative"
+              style={{ width: 'min(var(--lane-max-w, 90vw), 760px)' }}
+              initial={{ clipPath: 'inset(0 50% 0 50%)', opacity: 0 }}
+              animate={{ clipPath: 'inset(0 0% 0 0%)', opacity: 1, transition: { duration: 0.5, ease: [0.16, 1, 0.3, 1] } }}
+              exit={{ clipPath: 'inset(0 50% 0 50%)', opacity: 0, transition: { duration: 0.32, ease: [0.5, 0, 0.9, 0.4] } }}
             >
-              <div className="flex flex-col items-center gap-3 rounded-2xl border border-emerald-400/30 bg-black/80 px-10 py-7">
-                <m.div
-                  className="flex items-center justify-center w-14 h-14 rounded-full bg-emerald-500/15 border border-emerald-400/40"
-                  initial={{ y: 14, scale: 0.6, opacity: 0 }}
-                  animate={{ y: 0, scale: 1, opacity: 1 }}
-                  transition={{ type: 'spring', stiffness: 520, damping: 16, delay: 0.12 }}
+              <div
+                className="absolute inset-0"
+                style={{ background: 'linear-gradient(90deg, rgba(3,6,5,0) 0%, rgba(3,6,5,0.86) 20%, rgba(3,6,5,0.9) 50%, rgba(3,6,5,0.86) 80%, rgba(3,6,5,0) 100%)' }}
+              />
+              <div className="absolute inset-x-0 top-0 h-px" style={{ background: 'linear-gradient(90deg, transparent, rgba(46,232,180,0.8) 30%, rgba(46,232,180,0.8) 70%, transparent)' }} />
+              <div className="absolute inset-x-0 bottom-0 h-px" style={{ background: 'linear-gradient(90deg, transparent, rgba(214,228,220,0.22) 30%, rgba(214,228,220,0.22) 70%, transparent)' }} />
+              <div className={`relative flex flex-col items-center text-center ${isTouch ? 'px-8 py-2.5' : 'px-10 py-5'}`}>
+                <m.span
+                  className="hud-label"
+                  style={{ color: '#2ee8b4', fontSize: 10.5, letterSpacing: '0.36em' }}
+                  initial={{ opacity: 0, y: 5 }}
+                  animate={{ opacity: 1, y: 0, transition: { delay: 0.18, duration: 0.3 } }}
                 >
-                  <ChevronsUp className="w-7 h-7 text-emerald-400" strokeWidth={2.25} />
-                </m.div>
-                <div>
-                  <h2 className="font-display text-3xl font-semibold tracking-[0.15em] text-emerald-300 uppercase">
-                    {t('waveComplete')}
-                  </h2>
-                  <p className="font-hud mt-1 text-sm text-white/60">{t('nextWave')}</p>
-                </div>
+                  Area secured
+                </m.span>
+                <m.h2
+                  className={`font-display mt-1 ${isTouch ? 'text-[26px]' : 'text-[40px]'} uppercase leading-none text-white`}
+                  style={{ letterSpacing: '0.08em' }}
+                  initial={{ opacity: 0, y: 12, scale: 1.08 }}
+                  animate={{ opacity: 1, y: 0, scale: 1, transition: { type: 'spring', stiffness: 300, damping: 22, delay: 0.22 } }}
+                >
+                  {t('waveComplete')}
+                </m.h2>
+                <m.p
+                  className="font-hud mt-2 text-[13px] text-white/60"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1, transition: { delay: 0.4, duration: 0.4 } }}
+                >
+                  {t('nextWave')}
+                </m.p>
               </div>
             </m.div>
           </div>
         )}
       </AnimatePresence>
 
-      {/* Power-Up Message — self-contained life cycle: it rises in, holds, then
-          auto-COLLAPSES (folds horizontally + fades) at the tail of its own
-          animation. `key` remounts it per message so the collapse always
-          replays; `animationDuration` scales the whole arc to the message's
-          requested on-screen time, keeping the collapse synced to the clear. */}
-      {powerUpMessage && (
+      {/* The callout — self-contained life cycle scaled to its on-screen time:
+          it eases in, holds, then folds back to the centre. Keyed per message
+          so the fold always replays. */}
+      {text && (
         <div
           key={powerUpMessageKey}
-          className="absolute bottom-40 left-1/2 origin-bottom"
+          ref={calloutRef}
+          data-hud="lane-callout"
+          className="pointer-events-none fixed"
           style={{
-            animation: `puLife ${powerUpMessageMs}ms cubic-bezier(0.16, 1, 0.3, 1) forwards`,
+            left: 'var(--lane-cx, 50%)',
+            ...(isTouch ? { top: calloutOffset } : { bottom: calloutOffset }),
+            transition: LANE_TRANSITION,
+            animation: `calloutLife ${powerUpMessageMs}ms cubic-bezier(0.16, 1, 0.3, 1) forwards`,
             willChange: 'transform, opacity, clip-path',
           }}
         >
           <div
-            className={`flex items-center gap-2.5 rounded-lg border bg-black/80 px-5 py-2.5 ${warn
-              ? 'border-amber-300/40 shadow-[0_0_24px_rgba(255,178,101,0.22)]'
-              : 'border-white/15 shadow-[0_0_24px_rgba(34,211,238,0.18)]'}`}
+            className="flex items-center gap-2.5 px-9 py-2"
+            style={{ background: 'linear-gradient(90deg, rgba(3,6,5,0) 0%, rgba(3,6,5,0.78) 22%, rgba(3,6,5,0.78) 78%, rgba(3,6,5,0) 100%)' }}
           >
-            {warn
-              ? <Hand className="w-4 h-4 text-amber-300 flex-shrink-0" strokeWidth={2.25} />
-              : <Sparkles className="w-4 h-4 text-cyan-400 flex-shrink-0" strokeWidth={2.25} />}
-            <span className={`text-sm font-semibold tracking-wide whitespace-nowrap ${warn ? 'text-amber-50' : 'text-white'}`}>{powerUpMessage}</span>
+            <span className="h-3 w-[2px] flex-shrink-0" style={{ background: accent, boxShadow: `0 0 8px ${accent}` }} />
+            <span
+              className="hud-label whitespace-nowrap"
+              style={{ fontSize: 11.5, letterSpacing: '0.16em', color: warn ? '#ffe2c2' : 'var(--hud-ink)' }}
+            >
+              {text}
+            </span>
           </div>
         </div>
       )}
 
       <style>{`
-        @keyframes puLife {
-          0%   { opacity: 0; transform: translate(-50%, 16px) scale(0.9);  clip-path: inset(0 0 0 0 round 9px 2px); }
-          9%   { opacity: 1; transform: translate(-50%, 0) scale(1.06);    clip-path: inset(0 0 0 0 round 9px 2px); }
-          16%  { opacity: 1; transform: translate(-50%, 0) scale(1);       clip-path: inset(0 0 0 0 round 9px 2px); }
-          80%  { opacity: 1; transform: translate(-50%, 0) scale(1);       clip-path: inset(0 0 0 0 round 9px 2px); }
-          92%  { opacity: 0.9; transform: translate(-50%, -2px) scaleX(0.42) scaleY(0.92); clip-path: inset(0 32% 0 32% round 9px 2px); }
-          100% { opacity: 0; transform: translate(-50%, -4px) scaleX(0.04) scaleY(0.6);    clip-path: inset(0 50% 0 50% round 9px 2px); }
+        @keyframes calloutLife {
+          0%   { opacity: 0; transform: translate(-50%, 10px); clip-path: inset(0 30% 0 30%); }
+          10%  { opacity: 1; transform: translate(-50%, 0);    clip-path: inset(0 0 0 0); }
+          84%  { opacity: 1; transform: translate(-50%, 0);    clip-path: inset(0 0 0 0); }
+          100% { opacity: 0; transform: translate(-50%, -6px); clip-path: inset(0 50% 0 50%); }
         }
       `}</style>
     </>

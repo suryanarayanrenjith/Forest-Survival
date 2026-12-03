@@ -1,0 +1,190 @@
+/**
+ * CHAPTER COMPLETE / EPILOGUE — between-chapter screen over the frozen scene.
+ *
+ * Shows what the chapter cost and changed (squad states, commendations), then
+ * briefs the next chapter. After the final chapter it becomes the epilogue:
+ * the ending, every Warden's fate, and the Survival unlock.
+ */
+import { m } from 'motion/react';
+import { ArrowRight, Award, Home, Skull, Timer, Users } from 'lucide-react';
+import type { ClassId } from '../../utils/CharacterModels';
+import { CLASS_IDS } from '../../utils/CharacterModels';
+import { CAST } from '../../story/storyCast';
+import type { SquadState } from '../../story/storyTypes';
+import { CLASS_ICON } from './storyIcons';
+
+export interface ChapterEndInfo {
+  number: number;
+  title: string;
+  place: string;
+  kills: number;
+  timeS: number;
+  falls: number;
+  lead: ClassId;
+  squad: Record<ClassId, SquadState>;
+  /** Plain-language consequences of this chapter's choices. */
+  changes: string[];
+  commendations: { name: string; description: string; rarity: string }[];
+  next: { number: number; title: string; place: string; briefing: string } | null;
+  ending: { title: string; text: string } | null;
+  replay: boolean;
+  freePlayUnlocked: boolean;
+  /** Guest progress note (lost when the tab closes). */
+  guest: boolean;
+  /** Epilogue: what each Warden did, when the story gave them something specific. */
+  fates?: Partial<Record<ClassId, string>>;
+}
+
+const SHAPE = '14px 3.5px';
+const RARITY: Record<string, string> = { common: '#9ca3af', rare: '#38bdf8', epic: '#c084fc', legendary: '#fbbf24' };
+
+const STATE_LABEL: Record<SquadState, { text: string; color: string }> = {
+  active: { text: 'With you', color: '#2ee8b4' },
+  missing: { text: 'Missing', color: '#9ca3af' },
+  away: { text: 'Elsewhere', color: '#5cc8ff' },
+  injured: { text: 'Injured', color: '#ffb265' },
+  lost: { text: 'Lost', color: '#ff5a5f' },
+};
+const FATE: Record<SquadState, string> = {
+  active: 'Walked out of the Vale.',
+  missing: 'Never found — still out there, somewhere.',
+  away: 'Went their own way.',
+  injured: 'Healing, and complaining about it.',
+  lost: 'Remembered at every campfire.',
+};
+
+function fmtTime(s: number): string {
+  const m = Math.floor(s / 60);
+  return `${m}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+}
+
+export default function StoryChapterEnd({ info, onContinue, onMenu }: { info: ChapterEndInfo; onContinue: () => void; onMenu: () => void }) {
+  const finale = info.ending !== null;
+  const accent = finale ? '#fbbf24' : '#2ee8b4';
+  return (
+    <div
+      className="pointer-events-auto absolute inset-0 overflow-y-auto"
+      // Above TopBanner (60) so a fading "Objective complete" can't sit on the
+      // title; below choices (90) and pause/game-over (100).
+      style={{ zIndex: 85, background: 'linear-gradient(180deg, rgba(2,6,5,0.92), rgba(2,6,5,0.97))' }}
+    >
+      <div className="mx-auto flex min-h-full max-w-3xl flex-col justify-center px-5 py-10">
+        <m.p className="hud-label text-center" style={{ fontSize: 10, letterSpacing: '0.45em', color: accent }}
+          initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6 }}>
+          {finale ? 'Epilogue' : `Chapter ${info.number} complete`}
+        </m.p>
+        <m.h1 className="font-display mt-2 text-center text-4xl font-bold uppercase tracking-wide text-white sm:text-6xl"
+          initial={{ opacity: 0, letterSpacing: '0.3em' }} animate={{ opacity: 1, letterSpacing: '0.05em' }}
+          transition={{ duration: 1.1, ease: [0.16, 1, 0.3, 1] }}>
+          {finale ? info.ending!.title : info.title}
+        </m.h1>
+        <p className="font-hud mt-2 text-center text-xs uppercase tracking-[0.3em] text-white/55">{info.place}</p>
+        {finale && (
+          <m.p className="mx-auto mt-5 max-w-xl text-center leading-relaxed text-white/80"
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.5, duration: 0.9 }}>
+            {info.ending!.text}
+          </m.p>
+        )}
+
+        {/* Stats */}
+        <div className="mt-7 grid grid-cols-3 gap-2">
+          {[
+            { icon: Skull, label: 'Robots destroyed', value: info.kills.toLocaleString(), color: '#ff5a5f' },
+            { icon: Timer, label: 'Time', value: fmtTime(info.timeS), color: '#5cc8ff' },
+            { icon: Users, label: 'Times down', value: String(info.falls), color: '#ffb265' },
+          ].map((s) => (
+            <div key={s.label} className="flex flex-col items-center gap-1 p-3" style={{ borderRadius: SHAPE, background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)' }}>
+              <s.icon className="h-4 w-4" style={{ color: s.color }} strokeWidth={2.2} />
+              <span className="hud-num text-xl text-white">{s.value}</span>
+              <span className="hud-label" style={{ fontSize: 8 }}>{s.label}</span>
+            </div>
+          ))}
+        </div>
+
+        {/* What changed */}
+        {info.changes.length > 0 && (
+          <div className="mt-5 p-4" style={{ borderRadius: SHAPE, background: 'rgba(255,178,101,0.07)', border: '1px solid rgba(255,178,101,0.25)' }}>
+            <p className="hud-label" style={{ fontSize: 9, color: '#ffb265' }}>Your choices</p>
+            <ul className="mt-2 space-y-1">
+              {info.changes.map((c) => <li key={c} className="text-sm text-white/85">{c}</li>)}
+            </ul>
+          </div>
+        )}
+
+        {/* Squad */}
+        <div className="mt-5">
+          <p className="hud-label mb-2" style={{ fontSize: 9 }}>{finale ? 'The Wardens' : 'The squad'}</p>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {CLASS_IDS.map((id) => {
+              const per = CAST[id];
+              const st = info.squad[id];
+              const Icon = CLASS_ICON[id];
+              const lbl = STATE_LABEL[st];
+              return (
+                <div key={id} className="flex items-start gap-2 p-2.5" style={{ borderRadius: '10px 2.5px', background: 'rgba(255,255,255,0.035)', border: `1px solid ${id === info.lead ? `${per.color}88` : 'rgba(255,255,255,0.07)'}`, opacity: st === 'lost' ? 0.6 : 1 }}>
+                  <Icon className="mt-0.5 h-4 w-4 flex-shrink-0" style={{ color: per.color }} strokeWidth={2} />
+                  <span className="min-w-0">
+                    <span className="font-display block text-[13px] font-semibold uppercase tracking-wide text-white">{per.callsign}</span>
+                    <span className="hud-label block" style={{ fontSize: 8, color: id === info.lead ? per.color : lbl.color }}>{id === info.lead ? 'You' : lbl.text}</span>
+                    {finale && <span className="mt-0.5 block text-[11px] leading-snug text-white/60">{info.fates?.[id] ?? FATE[st]}</span>}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Commendations */}
+        {info.commendations.length > 0 && (
+          <div className="mt-5 flex flex-wrap justify-center gap-2">
+            {info.commendations.map((c) => (
+              <span key={c.name} className="flex items-center gap-2 px-3 py-2" style={{ borderRadius: '10px 2.5px', background: `${RARITY[c.rarity] ?? '#9ca3af'}1f`, border: `1px solid ${RARITY[c.rarity] ?? '#9ca3af'}66` }}>
+                <Award className="h-4 w-4" style={{ color: RARITY[c.rarity] }} strokeWidth={2.2} />
+                <span>
+                  <span className="font-display block text-[13px] font-semibold uppercase tracking-wide text-white">{c.name}</span>
+                  <span className="block text-[11px] text-white/60">{c.description}</span>
+                </span>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* Next chapter */}
+        {info.next && !info.replay && (
+          <div className="mt-6 p-4" style={{ borderRadius: SHAPE, background: 'rgba(46,232,180,0.06)', border: '1px solid rgba(46,232,180,0.25)' }}>
+            <p className="hud-label" style={{ fontSize: 9, color: '#2ee8b4' }}>Next · Chapter {info.next.number}</p>
+            <p className="font-display mt-1 text-2xl font-semibold uppercase tracking-wide text-white">{info.next.title}</p>
+            <p className="font-hud text-[11px] uppercase tracking-[0.2em] text-white/50">{info.next.place}</p>
+            <p className="mt-2 text-sm leading-relaxed text-white/75">{info.next.briefing}</p>
+          </div>
+        )}
+
+        {finale && info.freePlayUnlocked && (
+          <p className="mt-5 text-center text-sm text-emerald-200">Survival unlocked — Solo now opens classic endless-wave survival on any map, just like before. The story stays one tap away for replays.</p>
+        )}
+        {info.guest && (
+          <p className="mt-3 text-center text-xs text-white/45">Guest progress lasts until you close this tab. Sign in to keep your story.</p>
+        )}
+
+        {/* Actions stay pinned to the bottom edge so they never sit below the fold. */}
+        <div
+          className="sticky bottom-0 -mx-5 mt-7 flex flex-wrap justify-center gap-3 px-5 pb-5 pt-6"
+          style={{ background: 'linear-gradient(to top, rgba(2,6,5,0.98) 55%, rgba(2,6,5,0))' }}
+        >
+          {info.next && !info.replay && (
+            <button type="button" onClick={onContinue}
+              className="flex items-center gap-2 px-6 py-3 text-sm font-bold uppercase tracking-[0.18em] text-[#062016]"
+              style={{ borderRadius: SHAPE, background: '#2ee8b4' }}>
+              Continue <ArrowRight className="h-4 w-4" strokeWidth={2.6} />
+            </button>
+          )}
+          <button type="button" onClick={onMenu}
+            className="flex items-center gap-2 px-6 py-3 text-sm font-bold uppercase tracking-[0.18em] text-white/85"
+            style={{ borderRadius: SHAPE, background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.15)' }}>
+            <Home className="h-4 w-4" strokeWidth={2.4} /> {info.next && !info.replay ? 'Save & quit' : 'Main menu'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
