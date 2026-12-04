@@ -15,7 +15,8 @@
  */
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  Award, BookOpen, Check, Clock, Cpu, Crosshair, Lock, Map as MapIcon, Play, RotateCcw, Shield, Skull, Trash2, Unlock,
+  Award, BookOpen, Check, ChevronDown, Clock, Cpu, Crosshair, FileText, Lock, Map as MapIcon, Play, RotateCcw, ScrollText, Shield,
+  Skull, Trash2, Unlock,
   type LucideIcon,
 } from 'lucide-react';
 import type { SquadState } from '../../story/storyTypes';
@@ -31,7 +32,7 @@ import {
 import { MENU_RADIUS, MENU_TILE } from '../menuTokens';
 import { CAST } from '../../story/storyCast';
 import { CHAPTERS, CAMPAIGN_TITLE } from '../../story/storyChapters';
-import { fillTokens, squadStatusLabel } from '../../story/storyLogic';
+import { chapterIntel, chapterRecap, fillTokens, squadStatusLabel } from '../../story/storyLogic';
 import {
   COMMENDATIONS, SLOT_COUNT, easierOf, hasCommendation, newSlot, storyStore,
   type StoryDifficulty, type StoryProfile, type StorySlot,
@@ -53,6 +54,7 @@ const STATUS_COLOR: Record<SquadState, string> = { active: '#2ee8b4', missing: '
 const ENDING_NAME: Record<string, string> = { silence: 'Silence', custodian: 'Custodian', answer: 'The Long Signal' };
 
 const subscribeStory = (l: () => void) => storyStore.subscribe(l);
+const INTEL_TOTAL = CHAPTERS.reduce((n, c) => n + c.intel.length, 0);
 
 /**
  * The live story profile + load flag. Both come straight from
@@ -97,6 +99,7 @@ export default function StoryMenu({ isAuthenticated, selectedCharacter, onSelect
   // The Warden for a NEW story (an existing story's Warden is locked).
   const [pick, setPick] = useState<ClassId>(selectedCharacter);
   const pickerRef = useRef<HTMLDivElement | null>(null);
+  const [recapAll, setRecapAll] = useState(false);
 
   // The chapter this launch would play.
   const chapterIndex = replay ?? (slot ? (slot.completed ? 0 : slot.chapter) : 0);
@@ -107,11 +110,25 @@ export default function StoryMenu({ isAuthenticated, selectedCharacter, onSelect
   const lead: ClassId = slot ? slot.protagonist : pick;
   const briefing = useMemo(() => fillTokens(chapter.briefing, lead, '', slot?.flags), [chapter, lead, slot]);
 
+  // "The story so far" + the intel dossier: every chapter this save has
+  // finished, told to its Warden and shaped by the choices it made.
+  const finishedCount = slot ? (slot.completed ? CHAPTERS.length : Math.min(slot.chapter, CHAPTERS.length)) : 0;
+  const recaps = useMemo(() => {
+    if (!slot) return [];
+    const ctx = { flags: slot.flags, squad: slot.squad, lead: slot.protagonist, team: slot.team };
+    return CHAPTERS.slice(0, finishedCount).map((c) => ({ id: c.id, number: c.number, title: c.title, text: chapterRecap(c, ctx) }));
+  }, [slot, finishedCount]);
+  const intel = useMemo(() => (slot
+    ? CHAPTERS.slice(0, finishedCount).flatMap((c) => chapterIntel(c, slot.protagonist, slot.flags).map((i) => ({ ...i, chapter: c.number })))
+    : []), [slot, finishedCount]);
+  const nextIntelChapter = CHAPTERS.slice(finishedCount).find((c) => c.intel.length > 0)?.number ?? null;
+
   const pickSlot = (i: number) => {
     setSlotIdx(i);
     setReplay(null);
     setConfirmDelete(null);
     setConfirmRestart(false);
+    setRecapAll(false);
     const s = profile.slots[i];
     if (s) setDifficulty(s.difficulty);
   };
@@ -279,6 +296,34 @@ export default function StoryMenu({ isAuthenticated, selectedCharacter, onSelect
               )}
             </MenuSection>
 
+            {/* ── The story so far ── */}
+            {recaps.length > 0 && (
+              <MenuSection title={`The story so far · ${recaps.length} of ${CHAPTERS.length} chapters`} accent="emerald">
+                <div className="space-y-3">
+                  {(recapAll ? recaps : recaps.slice(-1)).map((r) => (
+                    <div key={r.id} className="flex gap-3">
+                      <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center border border-emerald-300/20"
+                        style={{ borderRadius: '8px 2px', background: 'rgba(52,211,153,0.08)' }}>
+                        <span className="font-display text-[13px] font-bold text-emerald-200/90">{r.number}</span>
+                      </span>
+                      <span className="min-w-0">
+                        <span className="font-display block text-[13px] font-semibold uppercase tracking-wide text-white/90">{r.title}</span>
+                        <span className="mt-0.5 block text-[12px] leading-relaxed text-white/65">{r.text}</span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                {recaps.length > 1 && (
+                  <button type="button" onClick={() => setRecapAll((v) => !v)}
+                    className="mt-3 flex items-center gap-1.5 px-2.5 py-1 text-[10.5px] font-bold uppercase tracking-[0.14em] text-white/70 hover:text-white"
+                    style={{ borderRadius: '7px 2px', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}>
+                    {recapAll ? <ChevronDown className="h-3 w-3 rotate-180" strokeWidth={2.4} /> : <ScrollText className="h-3 w-3" strokeWidth={2.4} />}
+                    {recapAll ? 'Only the last chapter' : `Read it from the beginning (${recaps.length} chapters)`}
+                  </button>
+                )}
+              </MenuSection>
+            )}
+
             {/* ── Your Warden: chosen once, locked for the story ── */}
             {!slot ? (
               <MenuSection title="Choose your Warden" accent="emerald" innerRef={pickerRef}>
@@ -386,6 +431,36 @@ export default function StoryMenu({ isAuthenticated, selectedCharacter, onSelect
             <p className="font-hud -mt-2 px-1 text-[10.5px] text-white/50" style={{ textShadow: '0 1px 2px rgba(0,0,0,0.8)' }}>
               Auto lets each chapter set its own hour and weather — dawn in the forest, a sandstorm in the canyon, a blizzard on the tundra.
             </p>
+
+            {/* ── Intel dossier: the mystery, as this story has uncovered it ── */}
+            {slot && (
+              <MenuSection title={`Intel · ${intel.length} / ${INTEL_TOTAL}`} accent="emerald">
+                {intel.length === 0 ? (
+                  <p className="font-hud flex items-center gap-2 text-[11px] text-white/50">
+                    <Lock className="h-3.5 w-3.5 flex-shrink-0" strokeWidth={2.2} />
+                    Nothing on file yet. Finish Chapter 1 to open the dossier on ARK-07 and its masts.
+                  </p>
+                ) : (
+                  <div className={`grid gap-2 ${IS_TOUCH ? 'grid-cols-1' : 'grid-cols-2'}`}>
+                    {intel.map((it) => (
+                      <div key={it.id} className="p-2.5" style={{ borderRadius: '10px 2.5px', background: 'rgba(92,200,255,0.05)', border: '1px solid rgba(92,200,255,0.18)' }}>
+                        <span className="flex items-center gap-1.5">
+                          <FileText className="h-3.5 w-3.5 flex-shrink-0 text-sky-300/80" strokeWidth={2.2} />
+                          <span className="font-display truncate text-[12.5px] font-semibold uppercase tracking-wide text-white">{it.title}</span>
+                          <span className="hud-label ml-auto flex-shrink-0" style={{ fontSize: 7.5 }}>Ch {it.chapter}</span>
+                        </span>
+                        <span className="mt-1 block text-[11.5px] leading-snug text-white/65">{it.text}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {intel.length > 0 && intel.length < INTEL_TOTAL && nextIntelChapter !== null && (
+                  <p className="font-hud mt-2.5 flex items-center gap-1.5 text-[10.5px] text-white/40">
+                    <Lock className="h-3 w-3" strokeWidth={2.2} /> {INTEL_TOTAL - intel.length} more classified — the next opens when you finish Chapter {nextIntelChapter}.
+                  </p>
+                )}
+              </MenuSection>
+            )}
 
             {/* ── Commendations ── */}
             <MenuSection title={`Commendations · ${commendCount} / ${COMMENDATIONS.length}`} accent="emerald">

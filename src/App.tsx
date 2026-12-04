@@ -410,6 +410,8 @@ const ForestSurvivalGame = () => {
   // it creates owns the chapter's flow and reaches React only on transitions.
   const [showStoryMenu, setShowStoryMenu] = useState(false);
   const [storyActive, setStoryActive] = useState(false);
+  /** The chapter being loaded — the loader shows where you are headed. */
+  const [storyLoadCard, setStoryLoadCard] = useState<{ number: number; title: string; place: string } | null>(null);
   const storyLaunchRef = useRef<StoryLaunch | null>(null);
   const storyDirectorRef = useRef<StoryDirector | null>(null);
   const storyHudRef = useRef<StoryHudEls>(emptyStoryHud());
@@ -21707,6 +21709,11 @@ const ForestSurvivalGame = () => {
       const JEEP_MAX_SPEED = rt.JEEP_MAX_SPEED;
       const props = new rt.StoryProps(scene, visualGroundY);
       const jeep = new rt.StoryJeep(scene);
+      jeep.onDoor = (kind, x, y, z, k) => soundManager.playAt(
+        kind === 'open' ? 'jeep_door_open' : 'jeep_door_shut', x, y, z,
+        kind === 'open' ? 0.45 : 0.3 + k * 0.5, 0.94 + Math.random() * 0.12,
+        { refDistance: 6, maxDistance: 70 },
+      );
       const rpm = new RemotePlayerManager(scene, { shadows: graphicsPreset.shadowsEnabled });
       const storyHeading = () => euler.y + Math.PI;
       const _obstacleOut: TerrainObject[] = [];
@@ -22661,7 +22668,10 @@ const ForestSurvivalGame = () => {
         (window as unknown as { __story?: unknown }).__story = {
           state: () => storyDirector?.debugState(),
           skip: () => storyDirector?.debugSkip(),
-          jeep: () => ({ placed: jeep.isPlaced, inJeep: storyInJeep, x: jeep.x, z: jeep.z, speed: jeep.speed }),
+          jeep: () => ({ placed: jeep.isPlaced, inJeep: storyInJeep, x: jeep.x, z: jeep.z, heading: jeep.heading, speed: jeep.speed, doors: { driver: jeep.doorOpen('driver'), passenger: jeep.doorOpen('passenger') } }),
+          yaw: (y: number) => { euler.y = y; },
+          look: (y: number, x: number) => { euler.y = y; euler.x = x; },
+          door: (seat: 'driver' | 'passenger', open: boolean) => jeep.setDoor(seat, open),
           enter: () => storyEnterJeep(),
           exit: () => storyExitJeepFn(),
           squad: () => squad.following(),
@@ -23318,6 +23328,7 @@ const ForestSurvivalGame = () => {
       return;
     }
     storyLaunchRef.current = launch;
+    setStoryLoadCard({ number: launch.chapter.number, title: launch.chapter.title, place: launch.chapter.place });
     storyChapterCommendsRef.current = [];
     if (!inRun || launch.checkpoint === 0) storyReplayCpRef.current = null;
     activeRunModifierRef.current = null;
@@ -23510,6 +23521,7 @@ const ForestSurvivalGame = () => {
           lead: launch.lead,
           squad: squadAfter,
           changes: rt.describeChanges(squadBefore, squadAfter, flagsBefore, r.flags, launch.lead),
+          intel: rt.chapterIntel(launch.chapter, launch.lead, r.flags),
           commendations: storyChapterCommendsRef.current.map((c) => ({ name: c.name, description: c.description, rarity: c.rarity })),
           next,
           ending: isFinal && endingKey ? rt.endingFor(endingKey, squadAfter, launch.lead) : null,
@@ -23844,6 +23856,7 @@ const ForestSurvivalGame = () => {
       <ShaderProcessingScreen
         visible={(showShaderProcessing && gameStarted) || (warmupError !== null)}
         error={warmupError}
+        chapter={storyActive && gameMode === 'classic' ? storyLoadCard : null}
         onContinueAnyway={() => {
           // User has decided to proceed despite a warmup failure. Flip
           // the ref the warmup chain is polling on — its completion

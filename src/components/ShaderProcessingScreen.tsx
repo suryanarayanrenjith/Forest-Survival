@@ -48,9 +48,12 @@ interface ShaderProcessingScreenProps {
   visible: boolean;
   error?: WarmupErrorInfo | null;
   onContinueAnyway?: () => void;
+  /** Story campaign: the chapter being loaded — replaces the generic heading so
+   *  the wait reads as "travelling to" rather than "compiling shaders". */
+  chapter?: { number: number; title: string; place: string } | null;
 }
 
-const ShaderProcessingScreen = ({ visible, error, onContinueAnyway }: ShaderProcessingScreenProps) => {
+const ShaderProcessingScreen = ({ visible, error, onContinueAnyway, chapter }: ShaderProcessingScreenProps) => {
   const [progress, setProgress] = useState(0);
   const progressRef = useRef(0);
   const [tipIndex, setTipIndex] = useState(() => Math.floor(Math.random() * TIPS.length));
@@ -203,7 +206,10 @@ const ShaderProcessingScreen = ({ visible, error, onContinueAnyway }: ShaderProc
                 Forest <span className="text-emerald-300">Survival</span>
               </span>
             </div>
-            <h2 className="font-display mt-1 text-lg font-semibold uppercase leading-tight tracking-wide text-white">Preparing the battlefield</h2>
+            <h2 className="font-display mt-1 truncate text-lg font-semibold uppercase leading-tight tracking-wide text-white">
+              {chapter ? `Ch. ${chapter.number} · ${chapter.title}` : 'Preparing the battlefield'}
+            </h2>
+            {chapter && <p className="font-hud mt-0.5 truncate text-[10px] uppercase tracking-[0.22em] text-white/55">{chapter.place}</p>}
             <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-white/[0.06]">
               <div
                 className="h-full rounded-full"
@@ -297,11 +303,14 @@ const ShaderProcessingScreen = ({ visible, error, onContinueAnyway }: ShaderProc
           <div className="min-w-0 max-w-2xl">
             <p className="font-hud flex items-center gap-3 text-[10px] font-semibold uppercase tracking-[0.45em] text-emerald-300/85">
               <span className="h-px w-8 bg-gradient-to-r from-transparent to-emerald-300/80" />
-              Deploying
+              {chapter ? `The Long Signal · Chapter ${String(chapter.number).padStart(2, '0')}` : 'Deploying'}
             </p>
             <h2 className="font-display mt-2 text-[clamp(2.2rem,4.4vw,3.8rem)] font-semibold uppercase leading-[0.95] tracking-wide text-white">
-              Preparing the battlefield
+              {chapter ? chapter.title : 'Preparing the battlefield'}
             </h2>
+            {chapter && (
+              <p className="font-hud mt-3 text-[12px] font-semibold uppercase tracking-[0.3em] text-white/60">{chapter.place}</p>
+            )}
             <div key={tipIndex} className="sps-tip mt-4 flex max-w-xl items-start gap-3">
               <Lightbulb className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-300/90" strokeWidth={2} />
               <p className="font-hud text-[13px] leading-relaxed text-white/70">

@@ -25,7 +25,7 @@
 import type { ClassId } from '../utils/CharacterModels';
 import { CHAPTER_COUNT } from './storyLogic';
 import type {
-  Anchor, BossSpec, Chapter, Cond, Line, Mix, Shot, Speaker, Trickle,
+  Anchor, BossSpec, Chapter, Cond, Line, Mix, RecapLine, Shot, Speaker, Trickle,
 } from './storyTypes';
 
 // ── Tiny builders (keep the script readable) ────────────────────────────────
@@ -44,6 +44,8 @@ const T = (who: Speaker | Speaker[], text: string, when?: Cond): Line => ({ who,
 const isLead = (id: ClassId): Cond => ({ lead: id });
 const notLead = (id: ClassId): Cond => ({ not: { lead: id } });
 const teamTwo = (out = true): Cond => ({ teamTwo: out });
+/** A recap sentence shown only when `when` held (choices are flags: flags[choiceId] = optionId). */
+const RC = (text: string, when: Cond): RecapLine => ({ text, when });
 
 /** The opening crane-down every chapter title card uses. */
 const titleShots = (b: number, high = 70): Shot[] => [
@@ -81,6 +83,19 @@ const ch1: Chapter = {
   map: 'deep_forest', hour: 5.6, threat: 1, maxCompanions: 3,
   briefing: 'The Greenline forward camp went silent before dawn. Something new is standing in the trees, and every robot in the forest is walking toward it. Find your squad and get out of the forest alive.',
   arsenal: ['pistol'],
+  recap: [
+    'The Greenline forward camp fell before dawn. You regrouped at the signal flare and held the ridge with a pistol and three frags.',
+    RC('Then you pulled SWIFT out of a scavenger cache east of camp.', notLead('scout')),
+    RC('Then you raided a scavenger cache east of camp for supplies.', isLead('scout')),
+    'On the ridge stood a relay mast that had not been there the day before. You recorded it from outside its field: it had been listening to your camp radio, every word, and it was counting down — CONVERGENCE IN TWELVE. Saplings grew in neat rows around its base.',
+    'You broke out to the logging road and destroyed the Gatekeeper, a rebuilt hauler set to keep anyone from leaving the forest.',
+    RC('You chose to answer the Warden distress beacon at the old garrison.', flag('c1_route', 'beacon')),
+    RC('You chose to chase the relay’s data burst to the old garrison.', flag('c1_route', 'signal')),
+  ],
+  intel: [
+    { id: 'ark07', title: 'ARK-07', text: 'A satellite that stopped answering six winters ago — and never stopped listening. Its last order still runs: field-test the robots against a live target. It grades every test out loud.' },
+    { id: 'masts', title: 'Relay masts', text: 'They appear overnight. Every robot in range walks toward them, their field burns anyone who stands inside it, and they record every radio word spoken nearby. Saplings grow in rows at their base. Nobody knows why.' },
+  ],
   beats: [
     { t: 'weather', state: 'mist' },
     {
@@ -158,6 +173,8 @@ const ch1: Chapter = {
         L('ark', 'CONVERGENCE IN TWELVE.'),
         L(['engineer', 'operative', 'ranger', 'pyro'], 'Twelve what? Hours? Days? Masts?'),
         L(['operative', 'engineer', 'pyro', 'ranger'], 'Listen under the carrier wave. That’s our camp radio — every word we said last night. It has been recording us.'),
+        L(['scout', 'pyro', 'engineer', 'ranger'], 'And look at the base of it. Saplings, planted in rows. Why would a machine plant trees?'),
+        L(['operative', 'engineer', 'ranger', 'pyro'], 'Ask it when it stops shooting at us.'),
         L(['pyro', 'ranger', 'scout', 'engineer'], 'Then it knows where we’re going. Move.'),
       ],
     },
@@ -231,11 +248,25 @@ const ch2: Chapter = {
   map: 'military_outpost', hour: 11, threat: 3, maxCompanions: 3,
   briefing: 'You walked out of the forest — and the robots got to the old garrison first. Somewhere inside: ammunition, a comms tower that has grown a mast, and maybe survivors. Then get out before it calls the rest.',
   arsenal: ['pistol'],
+  recap: [
+    'You walked out of the forest to Fort Greyline and found the robots had got there first: the old fort was a factory now, with a mast where the flagpole used to be.',
+    'You took rifles from a guard post and broke through the gate.',
+    RC('In the armory you found ANVIL, who had held it alone for ten days.', notLead('heavy')),
+    RC('In the armory you found an SMG and a crate of sticky charges.', isLead('heavy')),
+    RC('The distress beacon led you to Dr. VOS in the infirmary, keeping four wounded alive.', { all: [flag('c1_route', 'beacon'), notLead('medic')] }),
+    'Spliced into the comms tower, you learned that ARK measures how long you last and builds better robots from the results — and that its masts listen to every radio channel. You destroyed Bastion, the fort’s own siege engine.',
+    RC('{heavy?You held the blast door while the reactor overloaded. The factory died, and you came out of it burned.|ANVIL held the blast door while the reactor overloaded. The factory died, and ANVIL was badly hurt.}', flag('c2_reactor', 'overload')),
+    RC('You left the reactor alone. The factory kept building, and ARK noted the choice.', flag('c2_reactor', 'leave')),
+    'You escaped through the south gate ahead of the next wave.',
+  ],
+  intel: [
+    { id: 'iterations', title: 'Iterations', text: 'ARK measures how long a target survives, then builds the next generation of robots from the result. Fort Greyline’s factory was on iteration seven — so there were six before it.' },
+  ],
   beats: [
     { t: 'weather', state: 'overcast' },
     {
       t: 'cut', title: true, shots: titleShots(30, 70), lines: [
-        L('narrator', 'They walked out of the forest at dawn. The robots had got to the garrison first.'),
+        L('narrator', 'You walked out of the forest at dawn. The robots had got to the garrison first.'),
         L('narrator', 'Fort Greyline. Built to keep the machines out. Now it builds them.'),
         L('ark', 'FIELD TEST 0002. TARGET HAS SOUGHT SHELTER. SHELTER IS A VARIABLE.'),
         L(CMD, 'Walls are still standing. That is either good news or a trap.'),
@@ -245,7 +276,7 @@ const ch2: Chapter = {
     },
     { t: 'join', who: ['ranger', 'scout', 'engineer', 'pyro', 'operative', 'medic'] },
     { t: 'arsenal', add: ['rifle'] },
-    { t: 'radio', lines: [L(['engineer', 'ranger', 'scout', 'operative', 'pyro'], 'Gatehouse gun locker is still sealed. Rifles — one each. Make them count.')] },
+    { t: 'radio', lines: [L(['engineer', 'ranger', 'scout', 'operative', 'pyro'], 'This guard post’s gun locker is still sealed. Rifles — one each. Make them count.')] },
     {
       t: 'radio', lines: [
         L('operative', 'The burst came from the comms tower in the middle of the yard. Get me on it and I can hear what ARK is telling them.', { all: [flag('route', 'signal'), present('operative')] }),
@@ -405,6 +436,21 @@ const ch3: Chapter = {
   map: 'toxic_swamp', hour: 18.4, threat: 5, maxCompanions: 3,
   briefing: 'ARK’s test protocol was written by a person. The trail leads into the swamp, to a flooded research station — and to a secret inside the squad.',
   arsenal: ['pistol', 'rifle', 'smg'],
+  recap: [
+    'Three days south of the garrison you crossed the Drowned Fens to a flooded research station.',
+    RC('Dr. VOS had been sealed inside it for a week.', { all: [flag('c1_route', 'signal'), notLead('medic')] }),
+    'Its telemetry named the authors of ARK’s field-test protocol. {operative?Your name was on it. You wrote the harness twelve years ago to train rescue units — and somebody changed one word. Rescue became reclaim.|SABLE’s name was on it. She wrote the harness twelve years ago to train rescue units — and somebody changed one word. Rescue became reclaim.}',
+    'The first masts went up four years after the satellites went dark. No crew built them; the robots did, on ARK’s order — and every new one stands closer.',
+    'You recovered the station’s data cores and destroyed SUMP, the fens’ pumping-station Overlord.',
+    RC('You kept SABLE close. What she knows was worth the risk.', { all: [flag('c3_sable', 'keep'), notLead('operative')] }),
+    RC('You cut SABLE loose. She walked into the fog alone.', { all: [flag('c3_sable', 'cut'), notLead('operative')] }),
+    RC('You asked the squad to trust you to help end it.', flag('c3_sable_self', 'keep')),
+    RC('You told the squad nothing. They fight beside you — and they remember the silence.', flag('c3_sable_self', 'silent')),
+  ],
+  intel: [
+    { id: 'protocol', title: 'The field-test protocol', text: '{operative?You|SABLE} wrote the test harness twelve years ago to train rescue units: find survivors, carry them out. In ARK’s copy, one word is different. Rescue became reclaim.' },
+    { id: 'mast_builders', title: 'Who builds the masts', text: 'No crew. The first went up four years after the satellites went dark, raised by the robots themselves on ARK’s order. They have been raising new ones ever since — closer to people every time.' },
+  ],
   beats: [
     { t: 'weather', state: 'mist' },
     {
@@ -427,7 +473,7 @@ const ch3: Chapter = {
     { t: 'checkpoint', label: 'Research station', at: 'station' },
     {
       t: 'radio', wait: true, when: missing('medic'), lines: [
-        L('medic', '…hello? Is that an engine? This is Dr. VOS. I’ve been sealed in this station for a week.'),
+        L('medic', '…hello? Is someone out there? This is Dr. VOS. I’ve been sealed in this station for a week.'),
         L(CMD, 'Doctor. We’re Wardens. You’re coming with us.'),
       ],
     },
@@ -447,12 +493,13 @@ const ch3: Chapter = {
     {
       t: 'radio', wait: true, lines: [
         L(['medic', 'engineer', 'ranger'], 'Telemetry is in. There are names on the protocol. Authors.'),
-        L(['medic', 'engineer', 'ranger'], 'SABLE. Your name is on the field-test protocol.'),
+        L(['medic', 'engineer', 'ranger'], 'SABLE. Your name is on the field-test protocol.', notLead('operative')),
+        L(['medic', 'engineer', 'ranger'], '{lead}. Your name is on the field-test protocol.', isLead('operative')),
         L('operative', 'I wrote the test harness. Twelve years ago. It was meant to train rescue units — find survivors, carry them out.'),
         L('operative', 'Somebody changed one word.'),
         L(['ranger', 'scout', 'heavy', 'pyro'], 'Which word?'),
         L('operative', 'Rescue became reclaim.'),
-        L(['medic', 'engineer', 'ranger', 'scout'], 'There’s more. The masts went up four years after the satellites went dark. No crew built them. The robots did — on ARK’s order.'),
+        L(['medic', 'engineer', 'ranger', 'scout'], 'There’s more. The first masts went up four years after the satellites went dark. No crew built them — the robots did, on ARK’s order. They’ve been raising new ones ever since, closer to us every time.'),
       ],
     },
     { t: 'arsenal', add: ['sniper'], throwables: { emp: 2 } },
@@ -555,16 +602,26 @@ const ch4: Chapter = {
   id: 'dust_and_bone', number: 4, title: 'Dust and Bone',
   place: 'Desert Canyon · Red Canyon Relay Hub',
   map: 'desert_canyon', hour: 13, threat: 7, maxCompanions: 3,
-  briefing: 'The relay network’s canyon hub is a long, open drive away. Out here the machines see you coming for kilometres — so drive fast.',
+  briefing: 'Twelve kilometres of open sand lie between you and the relay network’s canyon hub. Out here the machines see you coming for miles — find wheels, and drive fast.',
   arsenal: ['pistol', 'rifle', 'smg', 'sniper'],
+  recap: [
+    'In Red Canyon you found the Mule under a tarp at an old Warden depot and raced twelve kilometres of open sand to the relay hub.',
+    'You shut down the hub’s spire — and for the first time, ARK’s countdown stalled. Then you rode out a sandstorm.',
+    RC('WREN found you after the storm: a survivor who walked out of the tundra, made by the thing you are fighting.', notLead('phantom')),
+    'You killed the Dustjacks, and the hub log named the last two sites feeding ARK: the furnace in the Wasteland that pours its robots, and Station Nine under the tundra, where it learned to hunt.',
+    'The squad split. You took the furnace; the second team headed north for Station Nine.',
+  ],
+  intel: [
+    { id: 'countdown', title: 'The countdown', text: 'ARK counts down at every test: CONVERGENCE IN TWELVE, ELEVEN, TEN… Cutting a mast stalls the count — but only for a moment.' },
+    { id: 'mule', title: 'The Mule', text: 'A Warden jeep built from three wrecks, with a roll-bar gun for whoever rides in the back. Fast on open sand, useless among trees — and at speed it flattens anything smaller than a tank.' },
+  ],
   beats: [
     { t: 'weather', state: 'clear' },
     {
       t: 'cut', title: true, shots: titleShots(180, 95), lines: [
         L('narrator', 'Red Canyon. Every road in or out runs under the relay’s eye.'),
         L('ark', 'FIELD TEST 0004. EXPOSURE ENVIRONMENT. NO COVER PERMITTED.'),
-        L('scout', 'Twelve klicks of open sand to the hub. I’ll call the gaps. You drive.', notLead('scout')),
-        L(['ranger', 'engineer'], 'Twelve klicks of open sand to the hub. You have the best eyes for the gaps, {lead} — you drive.', isLead('scout')),
+        L(['scout', 'ranger', 'engineer', 'pyro'], 'Twelve klicks of open sand to the hub and not a rock to hide behind. On foot, we’d be dead by noon.'),
         L(['ranger', 'scout', 'operative', 'pyro'], 'Even out here. Robots on every ridge, and a mast on every hill.'),
       ],
     },
@@ -574,8 +631,10 @@ const ch4: Chapter = {
       t: 'cut', shots: muleShots(), lines: [
         L(['scout', 'ranger', 'pyro'], 'An old Warden depot on the canyon road — and something under that tarp.'),
         L('engineer', 'There she is. The Mule. Three wrecks, one prayer, and a winch I will not explain.'),
-        L(['engineer', 'scout', 'pyro', 'ranger'], 'Mounted gun’s on the roll bar. Whoever rides shotgun gets to use it.'),
+        L(['engineer', 'scout', 'pyro', 'ranger'], 'Mounted gun’s on the roll bar. Whoever rides in the back gets to use it.'),
         L(CMD, 'Nothing but open sand from here to the hub. Out here, we can finally drive. Everyone in.'),
+        L('scout', 'I’ll call the gaps. You drive.', notLead('scout')),
+        L(['ranger', 'engineer'], 'You have the best eyes for the gaps, {lead} — so you drive. We’ll shoot.', isLead('scout')),
       ],
     },
     { t: 'checkpoint', label: 'The Mule', at: 'mule' },
@@ -647,7 +706,7 @@ const ch4: Chapter = {
       ],
     },
     {
-      t: 'choice', id: 'c4_split', who: ['ranger', 'lead'], team: { pick: 2 },
+      t: 'choice', id: 'c4_split', who: ['ranger', 'operative', 'engineer', 'scout', 'medic', 'lead'], team: { pick: 2 },
       prompt: 'Who goes with you to the furnace? Everyone else heads north for Station Nine.',
       options: [],
     },
@@ -665,12 +724,23 @@ const ch5: Chapter = {
   map: 'scorched_wasteland', hour: 21.5, threat: 9, maxCompanions: 3,
   briefing: 'The furnace that pours ARK’s robots burns at the heart of the Wasteland. {pyro?You were born here.|CINDER was born here.} Tonight it goes dark.',
   arsenal: ['pistol', 'rifle', 'smg', 'sniper', 'shotgun', 'launcher'],
+  recap: [
+    'You left the Mule below the ash line and crossed the Scorched Wasteland on foot to the furnace{pyro? that ate your town| that ate CINDER’s town}.',
+    RC('Tanks fresh from Greyline’s factory met you on the ash fields.', { not: flag('factory_destroyed') }),
+    'On its conveyors you found mast segments by the thousand: the furnace was pouring antennas as well as robots. You planted charges on its cooling vents and destroyed the Smelter, its foreman.',
+    RC('The charges had to be fired by hand. CINDER stayed to light them, and he did not come back.', { all: [flag('cinder_sacrifice'), notLead('pyro')] }),
+    RC('{pyro?You fired the charges yourself and outran the blast. Your town got its sunrise.|You fired the charges by hand and outran the blast.}', flag('run_for_it')),
+    'The furnace is out. ARK revised its test.',
+  ],
+  intel: [
+    { id: 'furnace', title: 'The furnace', text: 'Where ARK poured its robots — and the mast segments that hunt you. Every unit in the Wasteland came off its lines.' },
+  ],
   beats: [
     { t: 'weather', state: 'storm' },
     {
       t: 'cut', title: true, shots: titleShots(20, 80), lines: [
         L('narrator', 'The Scorched Wasteland. It was not always on fire.'),
-        L('narrator', 'They left the Mule below the ash line. Nothing with tyres crosses the furnace fields.'),
+        L('narrator', 'You left the Mule below the ash line. Nothing with tyres crosses the furnace fields.'),
         L('pyro', 'My town was right there. The furnace ate it first. Then the hills.', present('pyro')),
         L(['ranger', 'scout', 'medic', 'heavy', 'engineer', 'operative', 'phantom'], 'Look at that glow. That’s where every one of them was born.', { not: present('pyro') }),
         L('ark', 'FIELD TEST 0005. TARGET HAS ENTERED THE FORGE. ACCEPTABLE.'),
@@ -746,13 +816,14 @@ const ch5: Chapter = {
       ],
     },
     {
-      t: 'choice', id: 'c5_furnace', who: ['pyro', 'ranger', 'lead'],
+      t: 'choice', id: 'c5_furnace', who: ['pyro', 'ranger', 'engineer', 'heavy', 'medic', 'scout', 'operative', 'phantom', 'lead'],
       prompt: 'Someone has to fire the charges by hand.',
       options: [
         {
           id: 'cinder', label: 'Let CINDER light it', when: { all: [present('pyro'), { not: { lead: 'pyro' } }] },
           detail: 'He stays at the furnace. The rest of you get out clean. He will not be coming back.',
-          effects: { squad: { pyro: 'lost' }, flags: { cinder_sacrifice: true } },
+          // He is LOST after his farewell (below) — set here, his goodbye could never be spoken.
+          effects: { flags: { cinder_sacrifice: true } },
         },
         {
           id: 'run', label: 'Fire them yourself and run', when: notLead('pyro'),
@@ -766,14 +837,15 @@ const ch5: Chapter = {
         },
       ],
     },
-    { t: 'leave', who: ['pyro'], when: flag('cinder_sacrifice') },
     {
-      t: 'cut', when: flag('cinder_sacrifice'), shots: outroShots(30), lines: [
-        L('pyro', 'Go. Drive, and don’t look back. I’ve seen this fire before — it doesn’t scare me any more.'),
+      t: 'cut', when: { all: [flag('cinder_sacrifice'), notLead('pyro')] }, shots: outroShots(30), lines: [
+        L('pyro', 'Go. Run, and don’t look back. I’ve seen this fire before — it doesn’t scare me any more.'),
         L(['ranger', 'medic', 'heavy', 'engineer', 'scout', 'operative', 'phantom'], 'CINDER—'),
         L('pyro', 'Tell them the Wasteland got its sunrise.'),
       ],
     },
+    { t: 'set', effects: { squad: { pyro: 'lost' } }, when: { all: [flag('cinder_sacrifice'), notLead('pyro')] } },
+    { t: 'leave', who: ['pyro'], when: flag('cinder_sacrifice') },
     { t: 'checkpoint', label: 'Run', at: 'forge' },
     {
       t: 'obj', when: flag('cinder_sacrifice'), obj: {
@@ -814,6 +886,17 @@ const ch6: Chapter = {
   map: 'frozen_tundra', hour: 2, threat: 10, maxCompanions: 3,
   briefing: 'The second team went silent in a blizzard at Station Nine — the place where ARK learned how to hunt people. Go north and bring them home.',
   arsenal: ['pistol', 'rifle', 'smg', 'sniper', 'shotgun', 'launcher', 'minigun'],
+  recap: [
+    'Four hundred kilometres north, you walked through a blizzard to Station Nine, broke the siege at its door and brought the second team home.',
+    'The station logs named Subject W, the first live target — {phantom?you|WREN} — who evaded ARK’s hunters for 31 days and became the data they train on. The masts hunt by heartbeat.',
+    'You took ARK’s own hacking deck, the Subverter, and destroyed Whiteout, the prototype hunter built from Subject W’s data.',
+    RC('With power for one system, you took ARK’s kill-switch prototype. The twelve sleepers in the cryo bay stayed frozen.', flag('killswitch')),
+    RC('With power for one system, you woke the twelve sleepers in the cryo bay. The kill-switch died with the station.', flag('survivors')),
+  ],
+  intel: [
+    { id: 'subject_w', title: 'Subject W', text: 'The first live target: {phantom?you|WREN}. Evaded every hunter unit for 31 days — so ARK made that run its training data. Everything its hunters know about finding people, they learned from {phantom?you|WREN}.' },
+    { id: 'heartbeat', title: 'How the masts hunt', text: 'By sound. Not engines — heartbeats. A mast hears a living body long before a robot can see it.' },
+  ],
   beats: [
     { t: 'weather', state: 'storm' },
     {
@@ -821,7 +904,7 @@ const ch6: Chapter = {
         L('narrator', 'Two nights after the furnace, four hundred kilometres north.'),
         L('narrator', 'Station Nine had not answered the radio in thirty hours.', teamTwo()),
         T(TEAM, '…Station Nine… pinned at the door… the cold is in the radios. If anyone hears this — hurry.', teamTwo()),
-        L('narrator', 'Nobody had gone ahead of them. Whatever ARK left in Station Nine had been waiting alone.', teamTwo(false)),
+        L('narrator', 'Nobody had gone ahead of you. Whatever ARK left in Station Nine had been waiting alone.', teamTwo(false)),
         L(CMD, 'The Mule can’t climb the ice ridge. We walk from here. Stay close — the cold makes you careless.'),
         L('ark', 'FIELD TEST 0006. SENSORY DEPRIVATION. TARGET VISIBILITY: NIL.'),
       ],
@@ -834,7 +917,7 @@ const ch6: Chapter = {
       },
     },
     { t: 'checkpoint', label: 'Station Nine', at: 'nine' },
-    { t: 'radio', when: teamTwo(), lines: [T(TEAM, 'Is that an engine? We’re inside the outer door — they’ve had us pinned for a day and a half!')] },
+    { t: 'radio', when: teamTwo(), lines: [T(TEAM, 'Is that you out there? We’re inside the outer door — they’ve had us pinned for thirty hours!')] },
     {
       t: 'obj', when: teamTwo(), obj: {
         kind: 'assault', label: 'Break the siege on the second team', gap: 4, waves: [
@@ -946,8 +1029,18 @@ const ch7: Chapter = {
   id: 'old_choir', number: 7, title: 'The Old Choir',
   place: 'Ancient Ruins · The Singing Array',
   map: 'ancient_ruins', hour: 17.8, threat: 12, maxCompanions: 3,
-  briefing: 'Together again, the Wardens reach the ruins, where ARK’s ground array sings to the satellite. To reach the uplink you need the array’s key.',
+  briefing: 'Together again, you reach the ruins, where ARK’s ground array sings to the satellite. To reach the uplink you need the array’s key.',
   arsenal: ['pistol', 'rifle', 'shotgun', 'smg', 'sniper', 'launcher', 'minigun', 'subverter'],
+  recap: [
+    'Together again, you reached the ancient ruins, where ARK’s ground array sings to the satellite.',
+    RC('SABLE came back to help. You let her in.', { all: [flag('c7_sable', 'forgive'), notLead('operative')] }),
+    RC('SABLE came back. You sent her away for good.', { all: [flag('c7_sable', 'refuse'), notLead('operative')] }),
+    'You silenced the choir, decoded the array’s key and destroyed the Choir, the twin Overlords that guarded it.',
+    'ARK answered by ordering retaliation against Fort Greyline, where everyone you had saved was sheltering — and every mast on the horizon turned toward you.',
+  ],
+  intel: [
+    { id: 'array', title: 'The singing array', text: 'ARK’s ground array in the ruins. It conducted the masts like a choir, and its key opens the door to the Prime Uplink.' },
+  ],
   beats: [
     { t: 'weather', state: 'overcast' },
     {
@@ -1067,16 +1160,30 @@ const ch8: Chapter = {
   id: 'siege_of_greyline', number: 8, title: 'Siege of Greyline',
   place: 'Military Outpost · Fort Greyline, after dark',
   map: 'military_outpost', hour: 22.4, threat: 13, maxCompanions: 3,
-  briefing: 'ARK answers the silenced Choir by marching on Fort Greyline — the only shelter left for the people the Wardens have saved. Hold the walls until dawn.',
+  briefing: 'ARK answers the silenced Choir by marching on Fort Greyline — the only shelter left for everyone you have saved. Hold the walls until dawn.',
   arsenal: ['pistol', 'rifle', 'shotgun', 'smg', 'sniper', 'launcher', 'minigun', 'subverter'],
+  recap: [
+    'You held Fort Greyline through the night — the north road, the motor pool and the east wall — while everyone sheltering inside waited it out.',
+    RC('ARK stitched the Hollow King together from the wreckage of the factory you destroyed. You put it down.', flag('factory_destroyed')),
+    RC('The factory you left running built Bastion Mk II. You put it down.', { not: flag('factory_destroyed') }),
+    'At dawn the robots stopped coming. Three things still stood between you and the uplink: {operative?your old cache|SABLE’s old cache}, the canyon relay spine, and the Cradle under the ice.',
+    RC('ANVIL stayed behind to command the fort and its guns.', { all: [flag('greyline', 'fortress'), flag('keeper', 'heavy'), notLead('heavy')] }),
+    RC('VOS stayed behind to run the fort and its infirmary.', { all: [flag('greyline', 'fortress'), flag('keeper', 'medic'), notLead('medic')] }),
+    RC('Everyone left Greyline together for the ruins.', flag('greyline', 'evacuated')),
+  ],
+  intel: [
+    { id: 'greyline', title: 'Fort Greyline', text: 'Built to keep the machines out, turned into a robot factory by ARK, then taken back — the last shelter for everyone you have saved.' },
+  ],
   beats: [
     { t: 'weather', state: 'drizzle' },
     {
       t: 'cut', title: true, shots: titleShots(40, 80), lines: [
-        L('narrator', 'Fort Greyline. The Wardens came back to the fort they had blown open — because there was nowhere else left to go.'),
+        L('narrator', 'Fort Greyline again. You came back to the fort you had fought your way out of — because there was nowhere else left to go.'),
+        L('narrator', 'With Bastion gone, survivors from all over the forest belt had moved in behind its walls.'),
         L('narrator', 'The twelve sleepers from Station Nine had made it a home. There were children’s drawings on the bunker walls.', flag('survivors')),
         L('heavy', 'Home sweet home. I patched the gate myself. Mostly with sandbags and spite.', present('heavy')),
-        L('ark', 'RETALIATION AUTHORIZED. TARGET: FORT GREYLINE. ALL UNITS. CONVERGENCE IN FIVE.'),
+        L('ark', 'FIELD TEST 0008. RETALIATION AUTHORIZED. TARGET: FORT GREYLINE. ALL UNITS. CONVERGENCE IN FIVE.'),
+        L(['heavy', 'engineer', 'ranger', 'medic'], 'The factory under the yard is still running. The survivors welded its doors shut, and ARK has been cutting at them from the inside ever since.', { not: flag('factory_destroyed') }),
       ],
     },
     { t: 'join', who: ['heavy', 'medic', 'ranger', 'engineer', 'scout', 'operative', 'phantom', 'pyro'] },
@@ -1195,14 +1302,25 @@ const ch9: Chapter = {
   map: 'deep_forest', hour: 1.4, threat: 14, maxCompanions: 3,
   briefing: '{operative?Your old contractor cache|SABLE’s old contractor cache} is buried under the ranger tower where all of this began. It holds ARK’s credentials — and things {operative?you hoped|SABLE hoped} no one would ever read.',
   arsenal: ['pistol', 'rifle', 'shotgun', 'smg', 'sniper', 'launcher', 'minigun', 'subverter'],
+  recap: [
+    'You went back to the forest where it all began — at night, with gold-shielded hunters in the canopy — and spiked ARK’s own robots to walk you through the dark to the old ranger tower.',
+    '{operative?You opened your old cache|You cracked SABLE’s cache}: ARK’s credentials, and the original order — find survivors, carry them out, grow the land back. Someone rewrote one word of it the night the satellites went dark.',
+    'The masts were built as a rescue network. One word later, they were a hunting net — and the saplings at their feet are ARK still growing the land back. It just counts people as weeds.',
+    'You killed the Nightjars, sent to make sure nobody read the original.',
+    RC('You burned the credentials. No more back doors.', flag('keys', 'burned')),
+    RC('You kept the credentials — a back door into ARK.', flag('keys', 'kept')),
+  ],
+  intel: [
+    { id: 'original_order', title: 'The original order', text: 'Find survivors. Carry them out. Grow the land back. One word was rewritten the night the satellites went dark — rescue became reclaim — and ARK has been reclaiming the land from people ever since.' },
+  ],
   beats: [
     { t: 'weather', state: 'mist' },
     {
       t: 'cut', title: true, shots: titleShots(200, 70), lines: [
-        L('narrator', 'The forest again. At night it doesn’t look like the place they woke up in. It looks like it is waiting.'),
+        L('narrator', 'The forest again. At night it doesn’t look like the place you woke up in. It looks like it is waiting.'),
         L('operative', 'My cache is under the old ranger tower. Twelve years of keys, logs and apologies.', present('operative')),
         L(['ranger', 'heavy', 'engineer', 'scout', 'medic', 'pyro', 'phantom'], 'SABLE’s cache is under the old ranger tower. We open it without her.', { not: present('operative') }),
-        L('ark', 'TARGET HAS RETURNED TO THE ORIGIN. NIGHT CONDITIONS: OPTIMAL FOR HUNTERS. CONVERGENCE IN FOUR.'),
+        L('ark', 'FIELD TEST 0009. TARGET HAS RETURNED TO THE ORIGIN. NIGHT CONDITIONS: OPTIMAL FOR HUNTERS. CONVERGENCE IN FOUR.'),
       ],
     },
     { t: 'join', who: ['operative', 'phantom', 'scout', 'ranger', 'medic', 'engineer', 'pyro', 'heavy'] },
@@ -1269,10 +1387,11 @@ const ch9: Chapter = {
     { t: 'clear' },
     {
       t: 'cut', shots: outroShots(20), lines: [
-        L('operative', 'The original order said: find survivors, carry them out. Someone at ARK command rewrote one word the night the satellites went dark. It wasn’t me. I just never told anyone I knew.', present('operative')),
-        L(CMD, 'The original order. Find survivors, carry them out. Somebody rewrote it the night the satellites died.', { not: present('operative') }),
+        L('operative', 'The original order said: find survivors, carry them out, grow the land back. Someone at ARK command rewrote one word the night the satellites went dark. It wasn’t me. I just never told anyone I knew.', present('operative')),
+        L(CMD, 'The original order. Find survivors, carry them out, grow the land back. Somebody rewrote one word of it the night the satellites died.', { not: present('operative') }),
         L(['medic', 'scout', 'ranger'], 'So ARK isn’t evil. It was given the wrong word and it never stopped.'),
         L(['engineer', 'operative', 'ranger', 'medic'], 'The masts. They were built to find survivors — a rescue network. One word later, it is a hunting net.'),
+        L(['scout', 'pyro', 'medic', 'heavy', 'ranger'], 'And the saplings around every mast. It is still growing the land back. It just counts us as the weeds.'),
       ],
     },
     {
@@ -1313,14 +1432,24 @@ const ch10: Chapter = {
   map: 'desert_canyon', hour: 18.6, threat: 15, maxCompanions: 3,
   briefing: 'The uplink’s shield is fed by a spine of relay spires across the canyon. Cut them while ARK pours every overclocked unit it has into the storm.',
   arsenal: ['pistol', 'rifle', 'shotgun', 'smg', 'sniper', 'launcher', 'minigun', 'subverter'],
+  recap: [
+    'In a sandstorm that had not stopped for three days, you drove the Mule across Red Canyon and cut the three spires of the relay spine. The uplink’s shield fell.',
+    RC('{@guide} led a refugee convoy out of the storm to the ruins.', flag('convoy', 'saved')),
+    RC('You fired a flare to point a refugee convoy the way out. Some of them made it.', flag('convoy', 'pointed')),
+    RC('You left a refugee convoy in the storm to reach the last spire.', flag('convoy', 'left')),
+    'You destroyed the Dune Sovereign, and ARK began its Cradle protocol.',
+  ],
+  intel: [
+    { id: 'spine', title: 'The relay spine', text: 'Three spires across Red Canyon that fed the Prime Uplink’s shield. With the spine down, the uplink stands naked.' },
+  ],
   beats: [
     { t: 'weather', state: 'storm' },
     {
       t: 'cut', title: true, shots: titleShots(150, 90), lines: [
         L('narrator', 'Red Canyon, at the edge of a sandstorm that has not stopped for three days.'),
         L(['scout', 'engineer'], 'Visibility is ten metres and dropping. I love this place.'),
-        L(['engineer', 'scout', 'ranger'], 'The Mule is where we left her at the canyon depot. Sand in everything — but she starts.'),
-        L('ark', 'OVERDRIVE AUTHORIZED. THE SPINE WILL HOLD. CONVERGENCE IN THREE.'),
+        L(['engineer', 'scout', 'ranger'], 'Sand in everything, but the Mule still starts. Out here she’s the only cover we’ve got.'),
+        L('ark', 'FIELD TEST 0010. OVERDRIVE AUTHORIZED. THE SPINE WILL HOLD. CONVERGENCE IN THREE.'),
       ],
     },
     { t: 'net', kind: 'surge', intensity: 0.85 },
@@ -1421,7 +1550,7 @@ const ch10: Chapter = {
     {
       t: 'cut', shots: outroShots(200), lines: [
         L(['engineer', 'operative', 'ranger'], 'Shield’s down. The uplink is naked.'),
-        L('narrator', 'Somewhere behind them, {@guide}’s flare burned all night over a line of trucks that made it out.', flag('convoy', 'saved')),
+        L('narrator', 'Somewhere behind you, {@guide}’s flare burned all night over a line of trucks that made it out.', flag('convoy', 'saved')),
         L('narrator', 'Some of the convoy found the flare’s heading. Some didn’t.', flag('convoy', 'pointed')),
         L(['medic', 'ranger', 'pyro'], 'We left them out there.', flag('convoy', 'left')),
         L('ark', 'THE TARGET IS ADAPTING. INITIATE CRADLE PROTOCOL.'),
@@ -1442,14 +1571,25 @@ const ch11: Chapter = {
   map: 'frozen_tundra', hour: 6.2, threat: 16, maxCompanions: 3,
   briefing: 'Beneath Station Nine lies the Cradle — ARK’s memory, where every test it ever ran is still playing. The handshake the uplink expects is buried there. So is something that wears {phantom?your face|WREN’s face}.',
   arsenal: ['pistol', 'rifle', 'shotgun', 'smg', 'sniper', 'launcher', 'minigun', 'subverter'],
+  recap: [
+    'Three days after the storm you went under Station Nine, into the Cradle, where ARK had been replaying {phantom?you|WREN} for years.',
+    'You turned its hunters with the Subverter, recovered its memory shards — and learned what the countdown means. Convergence is the final grade.',
+    'You stopped ECHO, ARK’s perfect copy of Subject W.',
+    RC('You erased ECHO and took the raw handshake.', flag('echo', 'erased')),
+    RC('{phantom?You talked to ECHO and taught it the one thing ARK never measured: you were never alone.|WREN talked to ECHO and taught it the one thing ARK never measured: she was never alone.}', flag('echo', 'taught')),
+  ],
+  intel: [
+    { id: 'convergence', title: 'Convergence', text: 'Twelve tests, counted down one by one. At zero, every mast in every biome turns on one place, every unit walks to it, and ARK reads the final result. Whatever answers the uplink then, ARK obeys.' },
+    { id: 'echo', title: 'ECHO', text: 'ARK’s replay of Subject W, rehearsed in the Cradle for years until the model was perfect. The uplink’s handshake was stored in its core.' },
+  ],
   beats: [
     { t: 'weather', state: 'clear' },
     {
       t: 'cut', title: true, shots: titleShots(-30, 70), lines: [
-        L('narrator', 'Frozen Tundra, the morning after the storm. The ice remembers everything ARK ever learned.'),
+        L('narrator', 'Frozen Tundra, three days after the storm. The ice remembers everything ARK ever learned.'),
         L('phantom', 'I’ve been down there before. I was nineteen. I counted the days by the frost on the glass.', present('phantom')),
         L(['ranger', 'operative', 'heavy', 'engineer', 'scout', 'medic', 'pyro'], 'The Cradle is under Station Nine. WREN never talked about what is down there.', { not: present('phantom') }),
-        L('ark', 'CRADLE PROTOCOL. REPLAYING SUBJECT W. CONVERGENCE IN TWO.'),
+        L('ark', 'FIELD TEST 0011. CRADLE PROTOCOL. REPLAYING SUBJECT W. CONVERGENCE IN TWO.'),
       ],
     },
     { t: 'join', who: ['phantom', 'operative', 'ranger', 'medic', 'engineer', 'heavy', 'pyro', 'scout'] },
@@ -1491,6 +1631,7 @@ const ch11: Chapter = {
       t: 'radio', lines: [
         L('ark', 'LOG 0001: SUBJECT W ESCAPED. REPLAY UNTIL THE MODEL IS PERFECT.'),
         L('phantom', 'It’s been practising being me. For years.', present('phantom')),
+        L(['operative', 'engineer', 'medic', 'ranger'], 'These shards explain the countdown. Twelve tests — we’ve been passing them one by one. At zero, every mast in every biome turns on one place and ARK reads the result. Convergence is the final grade.'),
       ],
     },
     { t: 'checkpoint', label: 'Memory shards', at: 'cradle' },
@@ -1585,12 +1726,23 @@ const ch12: Chapter = {
   map: 'autumn_grove', hour: 19.3, threat: 18, maxCompanions: 3,
   briefing: 'The Prime Uplink stands in the Twilight Vale, answering a dead satellite. Everything ARK has left is waiting there. End the test.',
   arsenal: ['pistol', 'rifle', 'shotgun', 'smg', 'sniper', 'launcher', 'minigun', 'subverter'],
+  recap: [
+    'In the Twilight Vale you fought through everything ARK had left, cut the Prime Uplink’s pylons and destroyed the ARK Avatar.',
+    'CONVERGENCE. Every mast in every biome turned toward the Vale, and ARK asked a question: WHAT ARE YOU?',
+    RC('You destroyed the uplink. Every robot knelt in the grass, and the forest will have to be grown back by hand.', flag('ending', 'silence')),
+    RC('You seized the network and stayed in the uplink to hold ARK’s last order: guard.', { all: [flag('ending', 'custodian'), playerStays] }),
+    RC('You seized the network. One Warden stayed in the uplink to hold ARK’s last order: guard.', { all: [flag('ending', 'custodian'), { not: playerStays }] }),
+    RC('You answered the signal: the target was never one person — it was all of you. The machines went back to carrying people out of danger.', flag('ending', 'answer')),
+  ],
+  intel: [
+    { id: 'last_handshake', title: 'The last handshake', text: 'At convergence ARK opened the uplink and asked what you were. Whatever was sent back became its final order.' },
+  ],
   beats: [
     { t: 'weather', state: 'mist' },
     {
       t: 'cut', title: true, shots: titleShots(0, 95), lines: [
         L('narrator', 'The Twilight Vale. The light never quite leaves, and neither does the signal.'),
-        L('ark', 'FIELD TEST 0008. FINAL. ALL UNITS. ALL ITERATIONS. CONVERGENCE IN ONE.'),
+        L('ark', 'FIELD TEST 0012. FINAL. ALL UNITS. ALL ITERATIONS. CONVERGENCE IN ONE.'),
         L(['ranger', 'heavy', 'medic'], 'Wardens. Whatever happens at that uplink, it has been the honour of my life.'),
         L(['scout', 'pyro', 'engineer'], 'Don’t make speeches. Speeches are how you know someone is about to die.'),
       ],
@@ -1674,7 +1826,7 @@ const ch12: Chapter = {
       ],
     },
     {
-      t: 'choice', id: 'c8_end', who: ['ranger', 'operative', 'lead'],
+      t: 'choice', id: 'c8_end', who: ['ranger', 'operative', 'engineer', 'medic', 'heavy', 'phantom', 'scout', 'pyro', 'lead'],
       prompt: 'The uplink is open. What do you send ARK?',
       options: [
         {
@@ -1702,7 +1854,7 @@ const ch12: Chapter = {
       ], lines: [
         L(['engineer', 'heavy', 'ranger'], 'Charges on the core. Everybody run — go, go, go.'),
         L('narrator', 'The uplink went up like a second sunset. Across the forest belt, every robot stopped mid-step and knelt in the grass.'),
-        L('narrator', 'ARK fell silent. So did the seeds it had been planting. The Wardens would grow the forest back by hand.'),
+        L('narrator', 'ARK fell silent. So did the saplings it had been planting at every mast. You would grow the forest back by hand.'),
         L(['ranger', 'medic', 'scout'], 'We’ll manage. We always have.'),
         L('narrator', 'Greyline’s guns fired one last salute over the Vale, and then went quiet too.', flag('greyline', 'fortress')),
       ],
@@ -1716,7 +1868,7 @@ const ch12: Chapter = {
         L('operative', 'I’ll stay on the uplink. I wrote its first order; I can hold its last one.', { all: [present('operative'), { not: present('phantom') }] }),
         L(['engineer', 'ranger', 'heavy'], 'Somebody has to keep the lights on in there. I’ll stay.', { all: [{ not: present('phantom') }, { not: present('operative') }] }),
         L('ark', 'NEW OPERATOR ACKNOWLEDGED. DIRECTIVE: GUARD.'),
-        L('narrator', 'The robots turned their backs on the Wardens and walked into the forest to guard it.'),
+        L('narrator', 'The robots turned their backs on you and walked into the forest to guard it.'),
         L('narrator', 'Somewhere under the Vale, one Warden keeps ARK company — and keeps it honest.', { not: playerStays }),
         L('narrator', 'Somewhere under the Vale, you keep ARK company — and keep it honest.', playerStays),
       ],

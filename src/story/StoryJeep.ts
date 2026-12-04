@@ -60,19 +60,24 @@ export const SEATS = {
 } as const;
 export type SeatName = keyof typeof SEATS;
 /** Where each rider stands to climb aboard (local, at the ground). */
+// The front riders stand just BEHIND their door's swing (hinge at z 1.0,
+// 2.0 long, 70° open → its trailing edge reaches x ±4.2, z 0.3) so the door
+// never sweeps through them.
 const ENTRY: Record<SeatName, THREE.Vector3> = {
-  driver: new THREE.Vector3(4.1, 0, 0.3),
-  passenger: new THREE.Vector3(-4.1, 0, 0.3),
+  driver: new THREE.Vector3(3.75, 0, -1.15),
+  passenger: new THREE.Vector3(-3.75, 0, -1.15),
   rear: new THREE.Vector3(-4.0, 0, -2.9),
   gunner: new THREE.Vector3(0.6, 0, -7.0),
 };
-/** The sill / tailgate they step on on the way in or out (local, feet). */
+/** The door sill / side / tailgate they step on on the way in or out (local, feet). */
 const STEP: Record<SeatName, THREE.Vector3> = {
-  driver: new THREE.Vector3(2.45, 2.55, 0.2),
-  passenger: new THREE.Vector3(-2.45, 2.55, 0.2),
+  driver: new THREE.Vector3(2.0, 1.8, -0.15),
+  passenger: new THREE.Vector3(-2.0, 1.8, -0.15),
   rear: new THREE.Vector3(-2.45, 2.55, -2.9),
   gunner: new THREE.Vector3(0.4, 2.6, -5.3),
 };
+/** Door swing when wide open (rad) — the check strap stops it a little past. */
+const DOOR_SWING = 1.22;
 /** Suspension spring / damper (pitch + roll, per second²). */
 const SPRING = 110;
 const DAMP = 13;
@@ -82,7 +87,11 @@ const LEAN = 0.0034;
 
 /** Driver eye (camera) position, local. */
 const DRIVER_EYE = new THREE.Vector3(1.05, 4.3, 0.2);
-const EXIT_SIDE = new THREE.Vector3(4.2, 0, 0.3);
+/** Where the driver lands climbing out — behind the open door, clear of its swing. */
+const EXIT_SIDE = new THREE.Vector3(3.9, 0, -1.5);
+
+/** A front half-door: hinge pivot + sprung swing state (0 shut … 1 wide). */
+interface JeepDoor { seat: SeatName; pivot: THREE.Group; sign: number; open: number; vel: number; target: number }
 
 const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
@@ -106,6 +115,10 @@ export class StoryJeep {
   private readonly brakeMat: THREE.MeshStandardMaterial;
   private readonly materials: THREE.Material[] = [];
   private readonly geos: THREE.BufferGeometry[] = [];
+  /** Front half-doors: hinged at the leading edge, sprung, stopped by a check strap. */
+  private readonly doors: JeepDoor[] = [];
+  /** Door latch / slam (App plays the sound at the door). `strength` 0…1. */
+  onDoor: ((kind: 'open' | 'shut', x: number, y: number, z: number, strength: number) => void) | null = null;
 
   x = 0;
   z = 0;
@@ -180,8 +193,13 @@ export class StoryJeep {
     this.brakeMatRef = mat(0x5a0b0b, { emissive: 0xff2a2a, emissiveI: 0.9, rough: 0.3 }, M);
     const b = this.body;
 
-    // Tub, hood, grille, fenders.
-    b.add(chamfer(4.6, 1.5, 9.4, olive, 0.22, 0, 2.0, -0.1));
+    // Tub — cut open beside the front seats for the doors: front and rear
+    // sections, a floor pan with sills between them, the transmission tunnel.
+    b.add(chamfer(4.6, 1.5, 3.6, olive, 0.22, 0, 2.0, 2.8));
+    b.add(chamfer(4.6, 1.5, 3.8, olive, 0.22, 0, 2.0, -2.9));
+    b.add(chamfer(4.6, 0.5, 2.2, oliveDark, 0.1, 0, 1.5, 0.0));
+    b.add(chamfer(0.9, 0.9, 2.1, oliveDark, 0.14, 0, 2.1, 0.0));
+    // Hood, grille, fenders.
     b.add(chamfer(4.3, 0.95, 3.3, olive, 0.18, 0, 2.95, 3.05));
     b.add(chamfer(3.7, 1.55, 0.35, oliveDark, 0.08, 0, 2.4, 4.75));
     for (let k = -3; k <= 3; k++) b.add(chamfer(0.16, 1.1, 0.12, steel, 0.03, k * 0.42, 2.45, 4.95));
@@ -229,12 +247,29 @@ export class StoryJeep {
     // Seats (with lap straps) + grab handles for climbing in.
     const strap = mat(0x6b5a3a, { rough: 0.9 }, M);
     for (const sx of [1.05, -1.05]) {
+      b.add(chamfer(1.1, 0.7, 1.1, oliveDark, 0.08, sx, 2.05, 0.0)); // pedestal
       b.add(chamfer(1.45, 0.42, 1.4, canvas, 0.14, sx, 2.6, 0.0));
       b.add(chamfer(1.45, 1.5, 0.36, canvas, 0.14, sx, 3.3, -0.75));
       b.add(chamfer(0.14, 1.35, 0.06, strap, 0.02, sx + 0.45, 3.25, -0.55));
       b.add(chamfer(0.12, 0.12, 0.7, steel, 0.04, sx * 1.95, 3.55, 1.05));
     }
     b.add(chamfer(4.0, 0.42, 1.3, canvas, 0.14, 0, 2.6, -2.9));
+    // Half-doors, hinged at their leading edge (z 1.0): pressed steel skin,
+    // top rail, canvas inner trim, paddle handle, two hinge knuckles. They
+    // swing OUT — rotation.y = sign × open × DOOR_SWING.
+    for (const [seat, sx] of [['driver', 1], ['passenger', -1]] as const) {
+      const pivot = new THREE.Group();
+      pivot.position.set(sx * 2.33, 0, 1.0);
+      b.add(pivot);
+      pivot.add(chamfer(0.16, 1.46, 1.96, olive, 0.06, 0, 2.0, -1.0));
+      pivot.add(chamfer(0.22, 0.16, 1.98, oliveDark, 0.06, 0, 2.78, -1.0));
+      pivot.add(chamfer(0.06, 1.0, 1.6, canvas, 0.03, -sx * 0.1, 2.05, -1.02));
+      pivot.add(chamfer(0.05, 0.1, 1.62, oliveDark, 0.02, sx * 0.09, 1.72, -1.0));
+      pivot.add(chamfer(0.1, 0.1, 0.42, steel, 0.03, sx * 0.13, 2.42, -1.55));
+      pivot.add(chamfer(0.06, 0.16, 0.08, steel, 0.02, sx * 0.1, 2.42, -1.3));
+      for (const hy of [1.65, 2.4]) pivot.add(chamfer(0.24, 0.32, 0.24, steel, 0.06, sx * 0.04, hy, 0.0));
+      this.doors.push({ seat, pivot, sign: -sx, open: 0, vel: 0, target: 0 });
+    }
     // Roll bar + mounted gun.
     for (const sx of [2.05, -2.05]) b.add(chamfer(0.28, 3.6, 0.28, steel, 0.08, sx, 4.4, -1.55));
     b.add(chamfer(4.38, 0.28, 0.28, steel, 0.08, 0, 6.15, -1.55));
@@ -254,7 +289,7 @@ export class StoryJeep {
     b.add(spare);
     b.add(chamfer(0.85, 1.15, 0.55, oliveDark, 0.08, 1.75, 2.55, -5.05));
     b.add(chamfer(0.85, 1.15, 0.55, oliveDark, 0.08, -1.75, 2.55, -5.05));
-    b.add(chamfer(0.14, 0.14, 2.8, steel, 0.03, 2.38, 2.25, -1.8));
+    b.add(chamfer(0.14, 0.14, 2.8, steel, 0.03, 2.38, 2.25, -2.8));
     // Lamps (with wire guards), tail lamps, tow hooks, exhaust.
     for (const sx of [1.55, -1.55]) {
       const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.42, 0.25, 14), this.lampMatRef);
@@ -347,12 +382,87 @@ export class StoryJeep {
     this.lastGround = this.y;
     this.placed = true;
     this.group.visible = true;
+    this.shutDoorsNow();
     this.syncTransform(0, groundY);
   }
 
   hide(): void {
     this.group.visible = false;
     this.placed = false;
+    this.shutDoorsNow();
+  }
+
+  // ── Doors ─────────────────────────────────────────────────────────────────
+  /**
+   * Swing a front door open or shut. Only the driver's and passenger's seats
+   * have doors — the rear rider and the gunner climb over the side/tailgate,
+   * so the call is a no-op for them. Idempotent: safe to call every frame.
+   */
+  setDoor(seat: SeatName, open: boolean): void {
+    const d = this.door(seat);
+    if (!d) return;
+    const t = open ? 1 : 0;
+    if (t === d.target) return;
+    d.target = t;
+    if (open && d.open < 0.05) {
+      // The latch pops and the hand throws it.
+      d.vel = Math.max(d.vel, 1.4);
+      this.emitDoor('open', d, 1);
+    }
+  }
+
+  /** How far a seat's door stands open (0 shut … ~1 wide); 1 for seats without a door. */
+  doorOpen(seat: SeatName): number {
+    const d = this.door(seat);
+    return d ? d.open : 1;
+  }
+
+  private door(seat: SeatName): JeepDoor | null {
+    for (const d of this.doors) if (d.seat === seat) return d;
+    return null;
+  }
+
+  private shutDoorsNow(): void {
+    for (const d of this.doors) {
+      d.open = d.vel = d.target = 0;
+      d.pivot.rotation.y = 0;
+    }
+  }
+
+  private emitDoor(kind: 'open' | 'shut', d: JeepDoor, strength: number): void {
+    if (!this.onDoor || !this.group.visible) return;
+    d.pivot.updateWorldMatrix(true, false);
+    _v.set(0, 2.2, -1.0).applyMatrix4(d.pivot.matrixWorld);
+    this.onDoor(kind, _v.x, _v.y, _v.z, strength);
+  }
+
+  /**
+   * Door dynamics: an underdamped spring toward open/shut. Opening overshoots
+   * into the check strap and bounces back a touch; closing swings through and
+   * SLAMS on the striker (the latch holds — no rebound). An open door feels
+   * the body's surge (braking swings it wider) and anything faster than a
+   * crawl pulls it shut.
+   */
+  private updateDoors(dt: number): void {
+    const h = Math.min(dt, 1 / 30);
+    const rolling = Math.abs(this.speed) > 12;
+    for (const d of this.doors) {
+      if (rolling) d.target = 0;
+      if (d.target === 0 && d.open === 0 && d.vel === 0) continue;
+      const k = d.target > d.open ? 42 : 54;
+      const surge = d.open > 0.02 ? -this.accF * 0.02 : 0;
+      d.vel += ((d.target - d.open) * k - d.vel * 6.5 + surge) * h;
+      d.open += d.vel * h;
+      if (d.open <= 0) {
+        if (d.vel < -0.8) this.emitDoor('shut', d, Math.min(1, -d.vel / 6));
+        d.open = 0;
+        d.vel = 0;
+      } else if (d.open > 1.12) {
+        d.open = 1.12;
+        if (d.vel > 0) d.vel *= -0.25;
+      }
+      d.pivot.rotation.y = d.sign * d.open * DOOR_SWING;
+    }
   }
 
   /** Is (x, z) within reach of the driver's door? */
@@ -584,6 +694,7 @@ export class StoryJeep {
     this.body.rotation.set(this.pitch, 0, this.roll, 'YXZ');
     // The steering wheel turns with the front wheels (≈ 3 turns lock-to-lock).
     this.steeringWheel.rotation.z = this.steerAngle * 5.5;
+    if (dt > 0) this.updateDoors(dt);
     // The whip aerial: a damped spring pushed by the body's accelerations.
     if (dt > 0) {
       const h = Math.min(dt, 1 / 30);

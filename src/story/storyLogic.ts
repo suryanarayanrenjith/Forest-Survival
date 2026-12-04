@@ -18,7 +18,7 @@
  */
 import { CLASS_IDS, type ClassId } from '../utils/CharacterModels';
 import { CAST, isClassId } from './storyCast';
-import type { Cond, Effects, FlagValue, Line, Speaker, SquadState } from './storyTypes';
+import type { Chapter, Cond, Effects, FlagValue, Line, Speaker, SquadState } from './storyTypes';
 
 /** Chapters in the campaign (storyChapters.ts asserts it matches). */
 export const CHAPTER_COUNT = 12;
@@ -196,4 +196,23 @@ export function fillTokens(text: string, lead: ClassId, interact = '', flags?: F
     if (isClassKey(key)) return CALLSIGNS[key];
     return m;
   });
+}
+
+/**
+ * A finished chapter's "story so far" paragraph for this save: every recap
+ * sentence whose condition holds (choices are flags), tokens filled for the
+ * player's Warden.
+ */
+export function chapterRecap(ch: Chapter, ctx: EvalCtx): string {
+  const out: string[] = [];
+  for (const r of ch.recap) {
+    if (typeof r === 'string') out.push(r);
+    else if (evalCond(r.when, ctx)) out.push(r.text);
+  }
+  return fillTokens(out.join(' '), ctx.lead, '', ctx.flags);
+}
+
+/** A chapter's dossier entries, told to the player's Warden. */
+export function chapterIntel(ch: Chapter, lead: ClassId, flags?: Flags): { id: string; title: string; text: string }[] {
+  return ch.intel.map((i) => ({ id: i.id, title: fillTokens(i.title, lead, '', flags), text: fillTokens(i.text, lead, '', flags) }));
 }

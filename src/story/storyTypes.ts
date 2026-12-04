@@ -257,6 +257,22 @@ export type Beat =
   /** Chapter finished. */
   | { t: 'end'; when?: Cond };
 
+/**
+ * One sentence of a chapter's "story so far" recap — second person, told to
+ * the player's Warden. The object form appears only when its condition holds
+ * against the save (choices are stored as flags: `flags[choiceId] = optionId`).
+ */
+export type RecapLine = string | { text: string; when: Cond };
+
+/** A dossier entry the player unlocks by finishing a chapter. */
+export interface Intel {
+  /** Stable id (unique across the campaign). */
+  id: string;
+  title: string;
+  /** Tokens allowed (same rules as lines — never the player in the third person). */
+  text: string;
+}
+
 export interface Chapter {
   id: string;
   number: number;
@@ -274,5 +290,9 @@ export interface Chapter {
   briefing: string;
   /** Weapons carried into the chapter (cumulative arsenal). */
   arsenal: WeaponKey[];
+  /** What happened in this chapter, for the hub's "The story so far" (after it is finished). */
+  recap: RecapLine[];
+  /** Dossier entries unlocked by finishing it — the mystery, explained as you uncover it. */
+  intel: Intel[];
   beats: Beat[];
 }

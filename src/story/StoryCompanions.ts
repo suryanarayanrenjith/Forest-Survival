@@ -153,8 +153,8 @@ const REVIVE_RANGE = 7;
 
 // ── The Mule ─────────────────────────────────────────────────────────────────
 const SEAT_ORDER: SeatName[] = ['passenger', 'gunner', 'rear'];
-const SELF_BOARD = 1.15;
-const SELF_ALIGHT = 0.95;
+const SELF_BOARD = 1.35;
+const SELF_ALIGHT = 1.15;
 const MATE_CLIMB = 0.7;
 /** After this long the Mule stops waiting and stragglers hop on. */
 const BOARD_WAIT = 3.2;
@@ -170,6 +170,8 @@ interface Board {
   phase: 'run' | 'climb' | 'done';
   t: number;
   fx: number; fy: number; fz: number;
+  /** Seconds spent waiting on a door that hasn't swung open yet (capped). */
+  wait?: number;
 }
 
 interface Mate {
@@ -622,25 +624,27 @@ export class StoryCompanions {
         const T = anim.t;
         jeep.stepPoint('driver', _b);
         const seatYaw = jeep.seat('driver', _c);
+        // Reach for the handle as they arrive; pull the door to once seated.
+        if (T >= 0.2) jeep.setDoor('driver', T < SELF_BOARD - 0.14);
         let x: number, y: number, z: number, yaw: number, crouch = false, seated = false;
-        if (T < 0.38) {
+        if (T < 0.42) {
           // Walk to the door.
-          const u = smooth(clamp01(T / 0.38));
+          const u = smooth(clamp01(T / 0.42));
           x = lerp(anim.fx, anim.tx, u); z = lerp(anim.fz, anim.tz, u);
           y = h.groundY(x, z);
           yaw = Math.atan2(anim.tx - anim.fx, anim.tz - anim.fz);
           if (Math.hypot(anim.tx - anim.fx, anim.tz - anim.fz) < 0.5) yaw = seatYaw;
-        } else if (T < 0.72) {
-          // Grab the roll bar, step up onto the sill.
-          if (!anim.clank) { anim.clank = true; h.sound('impact_metal', anim.tx, h.groundY(anim.tx, anim.tz) + 1.5, anim.tz, 0.22, 1.3); }
-          const u = smooth(clamp01((T - 0.38) / 0.34));
+        } else if (T < 0.8) {
+          // Grab the windshield frame, step up onto the sill.
+          if (!anim.clank) { anim.clank = true; h.sound('impact_metal', anim.tx, h.groundY(anim.tx, anim.tz) + 1.5, anim.tz, 0.16, 1.4); }
+          const u = smooth(clamp01((T - 0.42) / 0.38));
           x = lerp(anim.tx, _b.x, u); z = lerp(anim.tz, _b.z, u);
           y = lerp(h.groundY(anim.tx, anim.tz), _b.y, u) + Math.sin(u * Math.PI) * 0.4;
           yaw = seatYaw;
           crouch = u > 0.3;
         } else {
           // Swing the legs in and drop into the seat.
-          const u = smooth(clamp01((T - 0.72) / (SELF_BOARD - 0.72)));
+          const u = smooth(clamp01((T - 0.8) / (SELF_BOARD - 0.8)));
           x = lerp(_b.x, _c.x, u); z = lerp(_b.z, _c.z, u);
           y = lerp(_b.y, _c.y, u) + Math.sin(u * Math.PI) * 0.35;
           yaw = seatYaw;
@@ -650,6 +654,7 @@ export class StoryCompanions {
         h.rpm.setCrouch(SELF_ID, crouch);
         h.rpm.setDirectPose(SELF_ID, x, y, z, yaw, 0, seated);
         if (T >= SELF_BOARD) {
+          jeep.setDoor('driver', false);
           this.selfAnim = null;
           this.selfSeated = true;
           h.rpm.setCrouch(SELF_ID, false);
@@ -658,28 +663,36 @@ export class StoryCompanions {
         }
         return;
       }
-      // Alight: rise off the seat, over the sill, drop to the ground beside the Mule.
+      // Alight: shove the door open, rise off the seat, over the sill, drop to
+      // the ground behind the door and swing it shut.
       const T = anim.t;
       jeep.stepPoint('driver', _b);
+      jeep.setDoor('driver', T < 0.86);
       const gy = h.groundY(anim.tx, anim.tz);
       const outYaw = Math.atan2(anim.tx - anim.fx, anim.tz - anim.fz);
       let x: number, y: number, z: number, yaw: number, crouch = false;
       h.rpm.setWeaponVisible(SELF_ID, true);
-      if (T < 0.35) {
-        const u = smooth(clamp01(T / 0.35));
+      if (T < 0.14) {
+        // Still seated while the door swings out.
+        jeep.seat('driver', _c);
+        h.rpm.setCrouch(SELF_ID, false);
+        h.rpm.setDirectPose(SELF_ID, _c.x, _c.y, _c.z, anim.fyaw, 0, true);
+        return;
+      } else if (T < 0.47) {
+        const u = smooth(clamp01((T - 0.14) / 0.33));
         x = lerp(anim.fx, _b.x, u); z = lerp(anim.fz, _b.z, u);
         y = lerp(anim.fy, _b.y, u) + Math.sin(u * Math.PI) * 0.45;
         yaw = lerp(anim.fyaw, anim.fyaw + shortAngle(outYaw - anim.fyaw), u);
         crouch = true;
-      } else if (T < 0.72) {
-        const u = smooth(clamp01((T - 0.35) / 0.37));
+      } else if (T < 0.84) {
+        const u = smooth(clamp01((T - 0.47) / 0.37));
         x = lerp(_b.x, anim.tx, u); z = lerp(_b.z, anim.tz, u);
         y = lerp(_b.y, gy, u) + Math.sin(u * Math.PI) * 0.6;
         yaw = outYaw;
         crouch = u > 0.75; // land soft
       } else {
         x = anim.tx; z = anim.tz; y = gy; yaw = outYaw;
-        crouch = T < 0.86;
+        crouch = T < 0.98;
       }
       h.rpm.setCrouch(SELF_ID, crouch);
       h.rpm.setDirectPose(SELF_ID, x, y, z, yaw, 0, false);
@@ -706,6 +719,7 @@ export class StoryCompanions {
     m.mode = 'seat';
     if (!m.board) m.board = { seat: SEAT_ORDER[i] ?? 'rear', phase: 'done', t: 0, fx: m.x, fy: m.y, fz: m.z };
     m.board.phase = 'done';
+    this.host.jeep()?.setDoor(m.board.seat, false); // pulled to behind them
   }
 
   private updateBoarding(m: Mate, i: number, dt: number, jeep: StoryJeep | null): void {
@@ -727,7 +741,8 @@ export class StoryCompanions {
         jeep.entryPoint(seat, _a, h.groundY);
         const dx = _a.x - m.x, dz = _a.z - m.z;
         const d = Math.hypot(dx, dz);
-        if (d < 1.2) { b.phase = 'climb'; b.t = 0; b.fx = m.x; b.fy = m.y; b.fz = m.z; }
+        if (d < 5) jeep.setDoor(seat, true);
+        if (d < 1.2) { b.phase = 'climb'; b.t = 0; b.wait = 0; b.fx = m.x; b.fy = m.y; b.fz = m.z; }
         else {
           const step = Math.min(d, (d > 18 ? SPRINT : RUN) * dt);
           m.x += (dx / d) * step; m.z += (dz / d) * step;
@@ -737,7 +752,13 @@ export class StoryCompanions {
         h.rpm.setDirectPose(m.rid, m.x, m.y, m.z, m.yaw, 0, false);
         return;
       }
-      // Climb: up over the side (or the tailgate), down into the seat.
+      // Climb: through the door (or over the side / the tailgate), down into the seat.
+      jeep.setDoor(seat, true);
+      // Wait for the door to swing clear (never forever).
+      if (b.t === 0 && jeep.doorOpen(seat) < 0.6 && (b.wait = (b.wait ?? 0) + dt) < 0.6) {
+        h.rpm.setDirectPose(m.rid, m.x, m.y, m.z, m.yaw, 0, false);
+        return;
+      }
       b.t += dt;
       jeep.stepPoint(seat, _b);
       const u = clamp01(b.t / MATE_CLIMB);
@@ -756,9 +777,15 @@ export class StoryCompanions {
       if (u >= 1) { this.seatNow(m, i); h.rpm.setCrouch(m.rid, false); }
       return;
     }
-    // Alight: up onto the sill, then hop down to the entry point.
+    // Alight: door open, up onto the sill, hop down to the entry point, door shut.
     b.t += dt;
+    if (b.t > -0.1) jeep.setDoor(seat, true);
     if (b.t < 0) { h.rpm.setDirectPose(m.rid, _c.x, _c.y, _c.z, seatYaw, 0, seat !== 'gunner'); return; }
+    if (b.t < 0.2 && jeep.doorOpen(seat) < 0.55 && (b.wait = (b.wait ?? 0) + dt) < 0.5) {
+      b.t = 0;
+      h.rpm.setDirectPose(m.rid, _c.x, _c.y, _c.z, seatYaw, 0, seat !== 'gunner');
+      return;
+    }
     jeep.stepPoint(seat, _b);
     jeep.entryPoint(seat, _a, h.groundY);
     const u = clamp01(b.t / MATE_CLIMB);
@@ -775,6 +802,7 @@ export class StoryCompanions {
     m.yaw += shortAngle(outYaw - m.yaw) * Math.min(1, dt * 10);
     h.rpm.setCrouch(m.rid, u > 0.2 && u < 0.95);
     h.rpm.setDirectPose(m.rid, m.x, m.y, m.z, m.yaw, 0, false);
+    if (u >= 0.9) jeep.setDoor(seat, false);
     if (u >= 1) {
       m.mode = 'follow';
       m.board = null;

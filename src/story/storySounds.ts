@@ -122,7 +122,39 @@ const choicePulse: Gen = (ctx, sr) => render(ctx, sr, 1.1, (t) => {
   return (Math.sin(2 * Math.PI * 55 * t) * 0.9 + Math.sin(2 * Math.PI * 82.5 * t) * 0.4) * e;
 }, 0.7);
 
-const tick: Gen = (ctx, sr) => render(ctx, sr, 0.05, (t) => Math.sin(2 * Math.PI * 1900 * t) * Math.exp(-t * 90), 0.4);
+/** Door latch popping, then a short dry hinge creak as it swings. */
+const doorOpen: Gen = (ctx, sr) => {
+  let lp = 0;
+  return render(ctx, sr, 0.5, (t) => {
+    // Latch: a sharp double click (pawl, then the catch releasing).
+    const click = (t0: number, f: number) => (t >= t0 ? Math.sin(2 * Math.PI * f * (t - t0)) * Math.exp(-(t - t0) * 160) : 0);
+    const latch = click(0, 2300) * 0.8 + click(0.018, 1500) * 0.6;
+    // Hinge: stick-slip friction — a buzzy tone sliding down with rough grain.
+    lp += ((Math.random() * 2 - 1) - lp) * 0.3;
+    const ht = t - 0.06;
+    const hinge = ht > 0 && ht < 0.34
+      ? Math.sign(Math.sin(2 * Math.PI * (520 - ht * 420) * ht)) * (0.5 + lp * 0.5) * Math.sin(Math.PI * ht / 0.34) * 0.22
+      : 0;
+    // The panel's own hollow knock as it frees.
+    const knock = Math.sin(2 * Math.PI * 210 * t) * Math.exp(-t * 30) * 0.35;
+    return latch + hinge + knock;
+  }, 0.7);
+};
+
+/** Sheet-steel door slamming on its striker: thud, panel ring, latch snap. */
+const doorShut: Gen = (ctx, sr) => {
+  let lp = 0;
+  return render(ctx, sr, 0.65, (t) => {
+    lp += ((Math.random() * 2 - 1) - lp) * 0.2;
+    const thud = Math.sin(2 * Math.PI * (92 - t * 60) * t) * Math.exp(-t * 16);
+    const panel = (Math.sin(2 * Math.PI * 233 * t) * 0.6 + Math.sin(2 * Math.PI * 611 * t) * 0.35 + Math.sin(2 * Math.PI * 1187 * t) * 0.15) * Math.exp(-t * 11);
+    const snap = t > 0.012 ? Math.sin(2 * Math.PI * 1900 * (t - 0.012)) * Math.exp(-(t - 0.012) * 190) * 0.7 : 0;
+    const rattle = lp * Math.exp(-t * 24) * 0.6;
+    return thud * 1.1 + panel * 0.55 + snap + rattle;
+  });
+};
+
+const tick: Gen =(ctx, sr) => render(ctx, sr, 0.05, (t) => Math.sin(2 * Math.PI * 1900 * t) * Math.exp(-t * 90), 0.4);
 
 let registered = false;
 /** Register the bank once per page. */
@@ -133,6 +165,8 @@ export function registerStorySounds(): void {
   soundManager.registerSynth('jeep_start', start);
   soundManager.registerSynth('jeep_impact', impact);
   soundManager.registerSynth('jeep_horn', horn);
+  soundManager.registerSynth('jeep_door_open', doorOpen);
+  soundManager.registerSynth('jeep_door_shut', doorShut);
   soundManager.registerSynth('radio_in', radioIn);
   soundManager.registerSynth('story_ark', arkVoice);
   soundManager.registerSynth('story_title', titleSwell);
@@ -144,6 +178,6 @@ export function registerStorySounds(): void {
 
 /** Every story sound, for SoundManager.prepare() behind the loader. */
 export const STORY_SOUNDS = [
-  'jeep_engine', 'jeep_start', 'jeep_impact', 'jeep_horn', 'radio_in', 'story_ark',
+  'jeep_engine', 'jeep_start', 'jeep_impact', 'jeep_horn', 'jeep_door_open', 'jeep_door_shut', 'radio_in', 'story_ark',
   'story_title', 'story_objective', 'story_complete', 'story_choice', 'story_tick',
 ];

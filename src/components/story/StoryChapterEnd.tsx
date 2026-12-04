@@ -6,7 +6,7 @@
  * the ending, every Warden's fate, and the Survival unlock.
  */
 import { m } from 'motion/react';
-import { ArrowRight, Award, Home, Skull, Timer, Users } from 'lucide-react';
+import { ArrowRight, Award, FileText, Home, Skull, Timer, Users } from 'lucide-react';
 import type { ClassId } from '../../utils/CharacterModels';
 import { CLASS_IDS } from '../../utils/CharacterModels';
 import { CAST } from '../../story/storyCast';
@@ -24,6 +24,8 @@ export interface ChapterEndInfo {
   squad: Record<ClassId, SquadState>;
   /** Plain-language consequences of this chapter's choices. */
   changes: string[];
+  /** Dossier entries this chapter uncovered (the mystery, explained). */
+  intel?: { id: string; title: string; text: string }[];
   commendations: { name: string; description: string; rarity: string }[];
   next: { number: number; title: string; place: string; briefing: string } | null;
   ending: { title: string; text: string } | null;
@@ -109,6 +111,24 @@ export default function StoryChapterEnd({ info, onContinue, onMenu }: { info: Ch
               {info.changes.map((c) => <li key={c} className="text-sm text-white/85">{c}</li>)}
             </ul>
           </div>
+        )}
+
+        {/* New intel — what the chapter revealed about ARK and the masts */}
+        {info.intel && info.intel.length > 0 && (
+          <m.div className="mt-5 p-4" style={{ borderRadius: SHAPE, background: 'rgba(92,200,255,0.06)', border: '1px solid rgba(92,200,255,0.25)' }}
+            initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.35, duration: 0.6 }}>
+            <p className="hud-label flex items-center gap-1.5" style={{ fontSize: 9, color: '#5cc8ff' }}>
+              <FileText className="h-3 w-3" strokeWidth={2.4} /> {finale ? 'Final intel' : 'New intel · added to your dossier'}
+            </p>
+            <div className="mt-2 space-y-2.5">
+              {info.intel.map((it) => (
+                <div key={it.id}>
+                  <p className="font-display text-[14px] font-semibold uppercase tracking-wide text-white">{it.title}</p>
+                  <p className="text-[13px] leading-relaxed text-white/75">{it.text}</p>
+                </div>
+              ))}
+            </div>
+          </m.div>
         )}
 
         {/* Squad */}

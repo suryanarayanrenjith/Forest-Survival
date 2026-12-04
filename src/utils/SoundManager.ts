@@ -1671,6 +1671,7 @@ class SoundManager {
     if (name.startsWith('robot_collapse')) return 0.3;
     if (name.startsWith('robot_powerdown')) return 0.2;
     if (name === 'body_fall') return 0.12;
+    if (name.startsWith('jeep_door') || name === 'jeep_impact') return 0.12;
     return 0;
   }
 

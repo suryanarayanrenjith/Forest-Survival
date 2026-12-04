@@ -10,5 +10,5 @@ export { StoryProps } from './StoryProps';
 export { registerStorySounds, STORY_SOUNDS } from './storySounds';
 export { buildLaunch, mergeSquad, describeChanges, epilogueFates, endingFor } from './storyLaunch';
 export { CHAPTERS } from './storyChapters';
-export { fillTokens } from './storyLogic';
+export { fillTokens, chapterIntel } from './storyLogic';
 export { CAST } from './storyCast';
