@@ -64,6 +64,12 @@ export interface ObjectiveView {
   kind: Objective['kind'];
   /** Chapter number + title for the tracker header. */
   chapter: string;
+  /** For the "New objective" banner: metres to the point, the clock, the count. */
+  meters: number | null;
+  seconds: number | null;
+  count: number | null;
+  /** The objective's ring/marker colour. */
+  color: number;
 }
 export interface TitleView { number: number; title: string; place: string; key: number }
 export interface ChoiceView {
@@ -112,8 +118,17 @@ export interface StoryHost {
   /** Nearest relay spire that is still broadcasting. */
   spireNear(x: number, z: number): { x: number; z: number; index: number } | null;
   silenceSpire(index: number): void;
-  /** Suppress a spire's field while its console is worked (restored if abandoned). */
+  /** Suppress a spire's field while its feed is cut (restored if abandoned). */
   dampSpire(index: number, on: boolean): void;
+  /**
+   * The story needs a mast here: adopt a live one within ~110 units, else
+   * build one. Returns its index (-1 = no relay network in this mode).
+   */
+  raiseSpire(x: number, z: number): number;
+  /** A mast by index (null when out of range). */
+  spireInfo(index: number): { x: number; z: number; silenced: boolean } | null;
+  /** Radius of a mast's radiation field (units). */
+  fieldRadius(): number;
   /** Make sure the player can do this objective (spikes for hijack, chips for hack). */
   ensureKit(kind: 'hijack' | 'hack'): void;
   /** Nearest scavenger site whose crates are still sealed. */
@@ -135,6 +150,8 @@ export interface StoryHost {
   /** Spawn a named story boss at a spot; returns the enemies created. */
   spawnBoss(spec: BossSpec, x: number, z: number): Enemy[];
   hostiles(): number;
+  /** Any hostile robot within `r` units of the player? */
+  hostileWithin(r: number): boolean;
   removeHostiles(): void;
   setThreat(level: number): void;
 
@@ -180,6 +197,9 @@ export interface StoryPropsApi {
   items(points: { x: number; z: number }[]): void;
   takeItem(i: number): void;
   clearItems(): void;
+  /** A glowing feed cable from a junction (the objective) to its mast's base. */
+  feed(fromX: number, fromZ: number, mastX: number, mastZ: number, color: number): void;
+  clearFeed(): void;
 }
 
 // ── Internal ────────────────────────────────────────────────────────────────
@@ -224,8 +244,8 @@ interface CutRun {
 }
 
 const DEG = Math.PI / 180;
-/** Distance from a mast to its scan point (just outside the 55-unit field). */
-const SPIRE_EDGE = 64;
+/** Clearance past the field line for a mast's feed junction (interact radius 7.5 + a step). */
+const FEED_CLEAR = 11;
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const lineHold = (text: string, hold?: number) => hold ?? Math.max(2.6, Math.min(7.5, 1.5 + text.length * 0.048));
 
@@ -234,6 +254,21 @@ const BEACON_COLOR: Record<Objective['kind'], number> = {
   reach: 0x2ee8b4, drive: 0xffb24a, assault: 0xff5a5f, hold: 0x5cc8ff, interact: 0xc084fc,
   collect: 0xfbbf24, boss: 0xff4d5e, survive: 0xff5a5f, escape: 0xff7a33, hijack: 0x4c9dff, hack: 0x39ff14,
 };
+
+/**
+ * How far past the field line an objective's point must sit so its whole
+ * ring (and the player standing at its edge) stays out of every relay field.
+ */
+function marginFor(o: Objective): number {
+  switch (o.kind) {
+    case 'reach': return Math.max(12, (o.radius ?? 14) + 4);
+    case 'drive': return Math.max(12, (o.radius ?? 24) + 4);
+    case 'escape': return Math.max(12, (o.radius ?? 26) + 4);
+    case 'hold': return Math.max(12, o.radius + 4);
+    case 'interact': return FEED_CLEAR - 1;
+    default: return 12;
+  }
+}
 
 export class StoryDirector {
   readonly chapter: Chapter;
@@ -491,6 +526,7 @@ export class StoryDirector {
         h.boom(p.x, p.z, b.n);
         return false;
       }
+      case 'spire': this.raiseMast(b); return false;
       case 'clear': h.removeHostiles(); return false;
       case 'commend': h.commend(b.id); return false;
       case 'wait': this.waitT = b.s; return true;
@@ -520,14 +556,18 @@ export class StoryDirector {
     let net: Extract<Beat, { t: 'net' }> | null = null;
     let respawn: Pt | null = null;
     const following: ClassId[] = [];
+    /** Masts whose feed was already cut before the checkpoint. */
+    const cut: string[] = [];
     for (let k = 0; k < to && k < this.beats.length; k++) {
       const b = this.beats[k];
       if (!evalCond(b.when, this.ctx())) continue;
       switch (b.t) {
+        case 'spire': this.raiseMast(b); break;
         case 'obj': {
           const o = b.obj;
           if ('at' in o && o.at) {
-            const p = this.resolve(o.at, false);
+            if (o.kind === 'interact' && o.at.k === 'spire' && o.at.id) { cut.push(o.at.id); break; }
+            const p = this.resolve(o.at, false, marginFor(o));
             if ('point' in o && o.point) this.points.set(o.point, p);
             this.lastPoint = p;
           }
@@ -567,6 +607,8 @@ export class StoryDirector {
       }
     }
     const h = this.host;
+    // The masts you already cut stay dark on a resume.
+    for (const id of cut) { const at = this.masts.get(id); if (at !== undefined && at >= 0) h.silenceSpire(at); }
     if (weather && this.launch.timeOfDay === 'auto') h.weather(weather);
     if (net && net.kind !== 'off') h.netEvent(net.kind, net.intensity ?? 0.8);
     if (weapons.length || Object.keys(throwables).length) h.grantArsenal(weapons, throwables);
@@ -615,58 +657,80 @@ export class StoryDirector {
     return { x: base.x + Math.sin(a) * d, z: base.z + Math.cos(a) * d };
   }
 
-  private resolve(a: Anchor, snapClear: boolean): Pt {
+  /**
+   * Resolve an anchor to a ground point. Every objective point, checkpoint
+   * and respawn lands OUTSIDE every live relay field by `margin` units past
+   * the field line (an objective passes its ring radius + a step, so not even
+   * the ring's edge reaches into a field). `margin < 0` = raw (mast sites).
+   */
+  private resolve(a: Anchor, snapClear: boolean, margin = 12): Pt {
+    const h = this.host;
     let p: Pt;
     switch (a.k) {
       case 'start': p = this.polar(this.start, a.d, a.b); break;
       case 'from': p = this.polar(this.points.get(a.id) ?? this.lastPoint, a.d, a.b); break;
       case 'point': return { ...(this.points.get(a.id) ?? this.lastPoint) };
-      case 'spire': {
-        const s = this.host.spireNear(this.host.player.x, this.host.player.z);
-        if (s) {
-          // Stand at the spire's base console, on the side facing the player.
-          const dx = this.host.player.x - s.x, dz = this.host.player.z - s.z;
-          const len = Math.hypot(dx, dz) || 1;
-          p = { x: s.x + (dx / len) * 7, z: s.z + (dz / len) * 7 };
-          this.spireIndex = s.index;
-          return p;
-        }
-        p = this.polar(this.lastPoint, a.d ?? 90, a.b ?? 0);
-        break;
-      }
+      case 'spire':
       case 'spireEdge': {
-        // Just outside the nearest mast's field, on the player's side — close
-        // enough to read it, far enough not to cook.
-        const s = this.host.spireNear(this.host.player.x, this.host.player.z);
+        const s = this.mastFor(a.id);
         if (s) {
-          const dx = this.host.player.x - s.x, dz = this.host.player.z - s.z;
+          // 'spire' = the feed junction where the mast's power line crosses
+          // the field line; 'spireEdge' = a scan / staging point past it.
+          // Both on the player's side, both outside the field.
+          const R = h.fieldRadius();
+          const out = a.k === 'spire' ? R + FEED_CLEAR : R + Math.max(9, margin);
+          const dx = h.player.x - s.x, dz = h.player.z - s.z;
           const len = Math.hypot(dx, dz) || 1;
-          p = { x: s.x + (dx / len) * SPIRE_EDGE, z: s.z + (dz / len) * SPIRE_EDGE };
-          const c = snapClear ? this.host.clearSpot(p.x, p.z, 0, 8) : p;
-          return this.host.outsideFields(c.x, c.z, 6);
+          p = { x: s.x + (dx / len) * out, z: s.z + (dz / len) * out };
+          if (a.k === 'spire') { this.spireIndex = s.index; this.feedMast = { x: s.x, z: s.z }; }
+          const c = snapClear ? h.clearSpot(p.x, p.z, 0, 4) : p;
+          return h.outsideFields(c.x, c.z, Math.max(a.k === 'spire' ? FEED_CLEAR - 1 : 9, margin));
         }
-        p = this.polar(this.lastPoint, 140, 0);
+        p = a.k === 'spire' ? this.polar(this.lastPoint, a.d ?? 90, a.b ?? 0) : this.polar(this.lastPoint, 140, 0);
         break;
       }
-      case 'jeep': { const j = this.host.jeep(); p = j ? { x: j.x, z: j.z } : { x: this.host.player.x, z: this.host.player.z }; break; }
+      case 'jeep': { const j = h.jeep(); p = j ? { x: j.x, z: j.z } : { x: h.player.x, z: h.player.z }; break; }
       case 'site': {
-        const s = this.host.siteNear(this.host.player.x, this.host.player.z);
-        if (s) return { x: s.x, z: s.z };
+        // App only offers sites well clear of every field.
+        const s = h.siteNear(h.player.x, h.player.z);
+        if (s) return margin < 0 ? { x: s.x, z: s.z } : h.outsideFields(s.x, s.z, margin);
         p = this.polar(this.lastPoint, a.d ?? 140, a.b ?? 0);
         break;
       }
       case 'here':
       default: {
         // Beside the player (for the Mule: off to the right, clear of trees).
-        const hd = this.host.playerHeading();
-        p = { x: this.host.player.x + Math.sin(hd - Math.PI / 2) * 9, z: this.host.player.z + Math.cos(hd - Math.PI / 2) * 9 };
+        const hd = h.playerHeading();
+        p = { x: h.player.x + Math.sin(hd - Math.PI / 2) * 9, z: h.player.z + Math.cos(hd - Math.PI / 2) * 9 };
         break;
       }
     }
-    const c = snapClear ? this.host.clearSpot(p.x, p.z, 0, 8) : p;
+    const c = snapClear ? h.clearSpot(p.x, p.z, 0, 8) : p;
     // Objective points, checkpoints and respawns never sit inside a relay field.
-    return a.k === 'jeep' ? c : this.host.outsideFields(c.x, c.z, 12);
+    return a.k === 'jeep' || margin < 0 ? c : h.outsideFields(c.x, c.z, margin);
   }
+
+  /** A chapter's named mast (if still broadcasting), else the nearest live one. */
+  private mastFor(id: string | undefined): { x: number; z: number; index: number } | null {
+    const h = this.host;
+    if (id) {
+      const at = this.masts.get(id);
+      const info = at !== undefined && at >= 0 ? h.spireInfo(at) : null;
+      if (info && !info.silenced) return { x: info.x, z: info.z, index: at! };
+    }
+    return h.spireNear(h.player.x, h.player.z);
+  }
+
+  /** `{ t: 'spire' }`: put (or adopt) the chapter's mast. */
+  private raiseMast(b: Extract<Beat, { t: 'spire' }>): void {
+    const p = this.resolve(b.at, false, -1);
+    this.masts.set(b.id, this.host.raiseSpire(p.x, p.z));
+  }
+
+  /** The chapter's masts by id → relay-network index. */
+  private masts = new Map<string, number>();
+  /** The mast whose feed the live interact objective cuts (cable prop). */
+  private feedMast: Pt | null = null;
   private spireIndex = -1;
   private started = false;
 
@@ -904,11 +968,12 @@ export class StoryDirector {
       items: [], taken: [], bosses: [], revealed: false, done: false, base: 0,
     };
     this.spireIndex = -1;
+    this.feedMast = null;
     this.host.lootWindow();
     if (o.kind === 'hijack') { run.base = this.host.hijacks(); this.host.ensureKit('hijack'); }
     if (o.kind === 'hack') { run.base = this.host.hacks(); this.host.ensureKit('hack'); }
     if ('at' in o && o.at) {
-      run.point = this.resolve(o.at, o.kind !== 'hold');
+      run.point = this.resolve(o.at, o.kind !== 'hold', marginFor(o));
       if ('point' in o && o.point) this.points.set(o.point, run.point);
       this.lastPoint = run.point;
     }
@@ -920,14 +985,16 @@ export class StoryDirector {
         this.startWave(run);
         break;
       case 'collect':
-        run.items = o.items.map((a) => this.resolve(a, true));
+        run.items = o.items.map((a) => this.resolve(a, true, 10));
         run.taken = run.items.map(() => false);
         h.props.items(run.items);
         break;
       case 'boss': {
         const hd = h.playerHeading();
         const d = o.boss.dist ?? 45;
-        const spot = h.clearSpot(h.player.x + Math.sin(hd) * d, h.player.z + Math.cos(hd) * d, 0, 10);
+        const c = h.clearSpot(h.player.x + Math.sin(hd) * d, h.player.z + Math.cos(hd) * d, 0, 10);
+        // Never stage a boss fight inside a relay field.
+        const spot = h.outsideFields(c.x, c.z, 14);
         run.point = spot;
         run.bosses = h.spawnBoss(this.bossSpec(o.boss), spot.x, spot.z);
         if (run.bosses.length === 0) { run.done = true; break; }
@@ -943,10 +1010,22 @@ export class StoryDirector {
     if (run.point && o.kind !== 'boss' && o.kind !== 'assault' && o.kind !== 'survive') {
       h.props.beacon(run.point.x, run.point.z, BEACON_COLOR[o.kind], 'radius' in o && o.radius ? o.radius : o.kind === 'interact' ? 6 : 16);
     }
-    if (o.kind === 'interact' && this.spireIndex >= 0) this.host.dampSpire(this.spireIndex, true);
+    if (o.kind === 'interact' && this.spireIndex >= 0) {
+      this.host.dampSpire(this.spireIndex, true);
+      // resolve() set the mast (TS can't see through the call).
+      const mast = this.feedMast as Pt | null;
+      if (run.point && mast) h.props.feed(run.point.x, run.point.z, mast.x, mast.z, BEACON_COLOR.interact);
+    }
     this.obj = run;
     this.objKey++;
-    h.ui.objective({ key: this.objKey, label: this.say(o.label), kind: o.kind, chapter: `Chapter ${this.chapter.number} · ${this.chapter.title}` });
+    const pt = run.point;
+    h.ui.objective({
+      key: this.objKey, label: this.say(o.label), kind: o.kind, chapter: `Chapter ${this.chapter.number} · ${this.chapter.title}`,
+      meters: pt && o.kind !== 'boss' ? Math.round(Math.hypot(h.player.x - pt.x, h.player.z - pt.z) * 0.5) : null,
+      seconds: 'seconds' in o ? o.seconds : null,
+      count: o.kind === 'collect' ? run.items.length : o.kind === 'hijack' || o.kind === 'hack' ? o.count : o.kind === 'assault' ? o.waves.length : null,
+      color: BEACON_COLOR[o.kind],
+    });
     h.sound('story_objective', 0.5);
     this.live.hint = '';
     this.updateLive(run);
@@ -966,12 +1045,80 @@ export class StoryDirector {
     }
   }
 
+  // ── Quiet-moment chatter ────────────────────────────────────────────────
+  /** Exchanges already played (an unvoiceable one waits for a later lull). */
+  private chatterPlayed: boolean[] = [];
+  private chatterAt = 0;
+  private calmT = 0;
+  /** The rest of the exchange in progress. */
+  private chatterQ: Line[] = [];
+  private chatterPrev: Speaker | null = null;
+
+  private tickChatter(dt: number, run: ObjRun): void {
+    const lines = this.chapter.chatter;
+    if (!lines) return;
+    const h = this.host;
+    const radioBusy = this.radioCur !== null || this.radio.length > 0;
+    if (this.chatterQ.length) {
+      // A fight breaks out mid-conversation: the rest of it can wait forever.
+      if (h.hostileWithin(30)) { this.chatterQ.length = 0; return; }
+      if (radioBusy) { this.calmT = 0; return; }
+      this.calmT += dt;
+      if (this.calmT < 0.5) return;
+      this.calmT = 0;
+      this.sayChatter(this.chatterQ.shift()!);
+      return;
+    }
+    if (this.chatterAt >= lines.length) return;
+    const k = run.obj.kind;
+    const quiet = k !== 'boss' && k !== 'assault' && k !== 'survive' && k !== 'escape' && !radioBusy && !h.hostileWithin(35);
+    if (!quiet) { this.calmT = 0; return; }
+    this.calmT += dt;
+    if (this.calmT < 12) return;
+    this.calmT = 0;
+    // Squad talk needs a squad: nobody beside you, nobody talks.
+    if (h.squadFollowing().length === 0) return;
+    for (let e = 0; e < lines.length; e++) {
+      if (this.chatterPlayed[e]) continue;
+      const ex = lines[e];
+      this.chatterPrev = null;
+      if (ex.length && this.sayChatter(ex[0])) {
+        this.chatterPlayed[e] = true;
+        this.chatterAt++;
+        this.chatterQ = ex.slice(1);
+        break;
+      }
+    }
+  }
+
+  /**
+   * Voice one chatter line — only by the player or a squadmate actually
+   * beside them, never by the previous line's speaker.
+   */
+  private sayChatter(l: Line): boolean {
+    const list = Array.isArray(l.who) ? l.who : [l.who];
+    const near = this.host.squadFollowing();
+    const prev = this.chatterPrev;
+    // The player keeps only lines they OWN (listed first, or 'lead') — filtering
+    // must never promote them to the front of someone else's line.
+    const own = list[0] === this.lead;
+    const who = list.filter((w) => (w === 'lead' || (w === this.lead && own) || near.includes(w as ClassId))
+      && w !== prev && !(w === 'lead' && prev === this.lead));
+    if (!who.length) return false;
+    const v = this.view({ ...l, who }, false);
+    if (!v) return false;
+    this.chatterPrev = v.speaker;
+    this.radio.push(v);
+    return true;
+  }
+
   private tickObjective(dt: number): void {
     const run = this.obj;
     if (!run) return;
     const o = run.obj;
     const h = this.host;
     run.t += dt;
+    this.tickChatter(dt, run);
     const px = h.player.x, pz = h.player.z;
     const distTo = (p: Pt | null) => (p ? Math.hypot(px - p.x, pz - p.z) : Infinity);
     this.tickTrickle(dt, run);
@@ -1034,10 +1181,7 @@ export class StoryDirector {
           if (Math.floor(run.progress * 3) !== Math.floor((run.progress - dt) * 3)) h.sound('story_tick', 0.25, 0.8 + (run.progress / o.seconds) * 0.6);
         }
         this.live.hint = near ? '' : 'Get to the marker';
-        if (run.progress >= o.seconds) {
-          run.done = true;
-          if (this.spireIndex >= 0) { h.silenceSpire(this.spireIndex); this.spireIndex = -1; }
-        }
+        if (run.progress >= o.seconds) run.done = true;
         break;
       }
       case 'collect': {
@@ -1212,6 +1356,8 @@ export class StoryDirector {
   private completeObjective(): void {
     const run = this.obj;
     if (!run) return;
+    // A finished feed cut takes its mast down for good.
+    if (run.obj.kind === 'interact' && this.spireIndex >= 0) { this.host.silenceSpire(this.spireIndex); this.spireIndex = -1; }
     this.host.ui.toast('Objective complete', this.say(run.obj.label), OBJECTIVE_ACCENT);
     this.host.sound('story_complete', 0.7);
     this.clearObjective();
@@ -1226,6 +1372,10 @@ export class StoryDirector {
     this.live.hint = '';
     this.host.props.clearBeacon();
     this.host.props.clearItems();
+    this.host.props.clearFeed();
+    // An abandoned cut gives the mast its field back.
+    if (this.spireIndex >= 0) { this.host.dampSpire(this.spireIndex, false); this.spireIndex = -1; }
+    this.feedMast = null;
     this.clearPrompt();
     this.host.ui.objective(null);
   }
@@ -1242,6 +1392,19 @@ export class StoryDirector {
       cut: this.cut !== null, choice: this.choiceOpen ? this.choiceOpen.beat.id : null,
       finished: this.finished, flags: { ...this.flags }, squad: { ...this.squad },
     };
+  }
+
+  /** DEV harness: stop the live objective's trickle (a guaranteed lull). */
+  debugQuiet(): void { this.trickle = null; }
+
+  /** DEV harness: the live objective's point + completion radius (null = none). */
+  debugPoint(): { kind: string; x: number; z: number; r: number } | null {
+    const run = this.obj;
+    if (!run || !run.point) return null;
+    const o = run.obj;
+    const r = o.kind === 'reach' ? o.radius ?? 14 : o.kind === 'drive' ? o.radius ?? 24 : o.kind === 'escape' ? o.radius ?? 26
+      : o.kind === 'hold' ? o.radius * 1.12 : o.kind === 'interact' ? 7.5 : 0;
+    return { kind: o.kind, x: run.point.x, z: run.point.z, r };
   }
 
   /** DEV harness: skip the cutscene, take the first option, or finish the objective. */

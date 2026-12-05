@@ -134,6 +134,10 @@ interface RemotePlayerRecord {
   flinchT: number;
   flinchF: number;
   flinchS: number;
+  /** Story squad: a shot's recoil (0..1, decays fast) + a magazine change in progress. */
+  kick: number;
+  reloadT: number;
+  reloadDur: number;
   /** Eased stance blade (rad): the body turns its strong side back while
    *  holding a long gun (AvatarRig), counter-rotated by weapon + head. */
   stanceTurn: number;
@@ -526,7 +530,17 @@ export class RemotePlayerManager {
         // hand on the foregrip — so the gun points where they look and the
         // arms bend at the elbows like a real hold (see AvatarRig).
         const carryPitch = THREE.MathUtils.lerp(pitch, -0.55, rec.sprint * 0.85);
-        poseAvatarHold(rec.joints, rec.weaponGroup, rec.currentWeaponType, carryPitch, moveGate, rec.walkPhase, crouch);
+        // Story squad: recoil spring + magazine change (both 0 for network players).
+        let reloadPhase = 0;
+        if (rec.reloadT > 0) {
+          rec.reloadT = Math.max(0, rec.reloadT - delta);
+          reloadPhase = 1 - rec.reloadT / Math.max(0.01, rec.reloadDur);
+        }
+        if (rec.kick > 0) {
+          rec.body.rotation.x -= rec.kick * 0.035; // the shoulder rocks back with the shot
+          rec.kick = rec.kick < 0.01 ? 0 : rec.kick * Math.exp(-delta * 16);
+        }
+        poseAvatarHold(rec.joints, rec.weaponGroup, rec.currentWeaponType, carryPitch, moveGate, rec.walkPhase, crouch, rec.kick, reloadPhase);
         // The head stays level while the body rolls through the stride.
         rec.joints.headJoint.rotation.z = -rec.body.rotation.z * 0.75;
 
@@ -652,6 +666,20 @@ export class RemotePlayerManager {
     rec.flinchF = (dx * Math.sin(by) + dz * Math.cos(by)) / d;
     rec.flinchS = (dx * Math.cos(by) - dz * Math.sin(by)) / d;
     rec.flinchT = 0.32;
+  }
+
+  /** Story squad: a shot's recoil (strength ~0.4 pistol … 1 shotgun / sniper). */
+  kick(id: string, strength: number): void {
+    const rec = this.players.get(id);
+    if (rec && rec.isAlive) rec.kick = Math.min(1.2, rec.kick + strength);
+  }
+
+  /** Story squad: play a magazine change over `seconds` (0 cancels it). */
+  setReload(id: string, seconds: number): void {
+    const rec = this.players.get(id);
+    if (!rec) return;
+    rec.reloadT = Math.max(0, seconds);
+    rec.reloadDur = Math.max(0.01, seconds);
   }
 
   /** Story squad: change the gun an avatar carries (rebuilds the held mesh only when it changes). */
@@ -994,6 +1022,9 @@ export class RemotePlayerManager {
       flinchT: 0,
       flinchF: 0,
       flinchS: 0,
+      kick: 0,
+      reloadT: 0,
+      reloadDur: 0,
       stanceTurn: 0,
       dyn: newBodyDyn(),
       moveF: 1,

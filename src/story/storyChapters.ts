@@ -96,6 +96,12 @@ const ch1: Chapter = {
     { id: 'ark07', title: 'ARK-07', text: 'A satellite that stopped answering six winters ago — and never stopped listening. Its last order still runs: field-test the robots against a live target. It grades every test out loud.' },
     { id: 'masts', title: 'Relay masts', text: 'They appear overnight. Every robot in range walks toward them, their field burns anyone who stands inside it, and they record every radio word spoken nearby. Saplings grow in rows at their base. Nobody knows why.' },
   ],
+  chatter: [
+    [L(['ranger', 'engineer', 'heavy', 'medic'], 'Listen. No birds. The forest goes quiet when the machines are close.'), L(['scout', 'engineer', 'medic', 'ranger'], 'Or it’s holding its breath. Same as me.')],
+    [L(['scout', 'ranger', 'engineer'], 'Stay off the open trails. They patrol them like they own them.'), L(['heavy', 'engineer', 'ranger', 'medic'], 'Since the satellites went dark, they more or less do.')],
+    [L(['medic', 'engineer', 'scout', 'ranger'], 'You holding up, {lead}?'), L('lead', 'Ask me when we’re out of the trees.')],
+    [L(['engineer', 'heavy', 'ranger'], 'We count the camp when it’s light. Not before.')],
+  ],
   beats: [
     { t: 'weather', state: 'mist' },
     {
@@ -261,6 +267,11 @@ const ch2: Chapter = {
   ],
   intel: [
     { id: 'iterations', title: 'Iterations', text: 'ARK measures how long a target survives, then builds the next generation of robots from the result. Fort Greyline’s factory was on iteration seven — so there were six before it.' },
+  ],
+  chatter: [
+    [L(['heavy', 'ranger', 'engineer'], 'I did basic at Greyline. Worst food in the province.'), L(['scout', 'engineer', 'medic', 'operative'], 'It builds robots now. The food can only have improved.')],
+    [L(['engineer', 'scout', 'ranger'], 'Every robot that walks out of that gate, we fight again next week.'), L(['ranger', 'heavy', 'medic', 'operative'], 'Then we shut the gate.')],
+    [L(['medic', 'engineer', 'ranger'], 'Drink something. Adrenaline lies about how thirsty you are.')],
   ],
   beats: [
     { t: 'weather', state: 'overcast' },
@@ -451,6 +462,11 @@ const ch3: Chapter = {
     { id: 'protocol', title: 'The field-test protocol', text: '{operative?You|SABLE} wrote the test harness twelve years ago to train rescue units: find survivors, carry them out. In ARK’s copy, one word is different. Rescue became reclaim.' },
     { id: 'mast_builders', title: 'Who builds the masts', text: 'No crew. The first went up four years after the satellites went dark, raised by the robots themselves on ARK’s order. They have been raising new ones ever since — closer to people every time.' },
   ],
+  chatter: [
+    [L(['medic', 'scout', 'engineer'], 'Don’t drink anything out here. Don’t touch anything green. Actually — don’t touch anything.'), L(['heavy', 'scout', 'engineer', 'ranger'], 'Too late.')],
+    [L(['scout', 'ranger', 'heavy'], 'Fog this thick, the masts can’t see us.'), L(['operative', 'engineer', 'ranger', 'medic'], 'They don’t need to see. They listen.')],
+    [L(['engineer', 'heavy', 'scout'], 'My boots have been wet for three days.'), L(['ranger', 'medic', 'scout', 'operative'], 'Be glad they’re still on your feet.')],
+  ],
   beats: [
     { t: 'weather', state: 'mist' },
     {
@@ -615,6 +631,11 @@ const ch4: Chapter = {
     { id: 'countdown', title: 'The countdown', text: 'ARK counts down at every test: CONVERGENCE IN TWELVE, ELEVEN, TEN… Cutting a mast stalls the count — but only for a moment.' },
     { id: 'mule', title: 'The Mule', text: 'A Warden jeep built from three wrecks, with a roll-bar gun for whoever rides in the back. Fast on open sand, useless among trees — and at speed it flattens anything smaller than a tank.' },
   ],
+  chatter: [
+    [L(['scout', 'ranger', 'engineer'], 'Open sand all the way to the hub. Nowhere to hide, nowhere to rest.'), L(['heavy', 'pyro', 'engineer', 'medic'], 'Same goes for them. Remember that.')],
+    [L(['operative', 'engineer', 'scout'], 'Count the masts on the ridgelines. Every dish turns to follow us.'), L(['ranger', 'heavy', 'pyro', 'medic'], 'Let them look.')],
+    [L(['medic', 'engineer', 'heavy', 'scout'], 'Drink before you’re thirsty out here. Thirsty is already too late.')],
+  ],
   beats: [
     { t: 'weather', state: 'clear' },
     {
@@ -627,6 +648,8 @@ const ch4: Chapter = {
     },
     { t: 'join', who: ['scout', 'engineer', 'pyro', 'ranger', 'medic', 'operative', 'heavy'] },
     { t: 'jeep', at: { k: 'here' }, point: 'mule' },
+    // The hub's mast stands on the ridge past the depot yard.
+    { t: 'spire', at: at(940, 0), id: 'hubmast' },
     {
       t: 'cut', shots: muleShots(), lines: [
         L(['scout', 'ranger', 'pyro'], 'An old Warden depot on the canyon road — and something under that tarp.'),
@@ -648,11 +671,16 @@ const ch4: Chapter = {
       },
     },
     { t: 'checkpoint', label: 'Canyon hub', at: 'hub' },
-    { t: 'radio', lines: [L(['operative', 'engineer', 'scout'], 'The spire’s console is on its base. I’ll damp the field while you cut it — you’ll have a window.')] },
+    {
+      t: 'radio', lines: [
+        L(['operative', 'engineer', 'scout'], 'Nobody walks under that mast. Its feed line comes out to a junction box past the field line — cut it there and the whole spire starves.'),
+        L(['engineer', 'operative', 'ranger'], 'Forty seconds on the box. I’ll damp the field while you work. The robots will know the moment you start.'),
+      ],
+    },
     {
       t: 'obj', obj: {
-        kind: 'interact', at: { k: 'spire', d: 0, b: 0 }, point: 'spire', seconds: 40, label: 'Shut down the relay spire',
-        prompt: 'Hold {interact} to cut the relay', trickle: tr(4, 2, 9, { normal: 2, fast: 2, ranged: 1, tank: 1 }),
+        kind: 'interact', at: { k: 'spire', id: 'hubmast' }, point: 'spire', seconds: 40, label: 'Cut the hub spire’s feed line',
+        prompt: 'Hold {interact} to cut the feed', trickle: tr(4, 2, 9, { normal: 2, fast: 2, ranged: 1, tank: 1 }),
       },
     },
     {
@@ -734,6 +762,11 @@ const ch5: Chapter = {
   ],
   intel: [
     { id: 'furnace', title: 'The furnace', text: 'Where ARK poured its robots — and the mast segments that hunt you. Every unit in the Wasteland came off its lines.' },
+  ],
+  chatter: [
+    [L(['pyro', 'scout', 'ranger'], 'The ash is still warm under the crust. Step where I step.'), L(['heavy', 'engineer', 'medic', 'scout'], 'Stepping. Not enjoying it.')],
+    [L('pyro', 'This was farmland. You can still see the fence lines, if you know where to look.', present('pyro')), L(['ranger', 'medic', 'scout', 'engineer'], 'Then we make it farmland again.')],
+    [L(['medic', 'engineer', 'ranger'], 'Keep your masks on. What burns in that furnace isn’t only steel.')],
   ],
   beats: [
     { t: 'weather', state: 'storm' },
@@ -897,6 +930,11 @@ const ch6: Chapter = {
     { id: 'subject_w', title: 'Subject W', text: 'The first live target: {phantom?you|WREN}. Evaded every hunter unit for 31 days — so ARK made that run its training data. Everything its hunters know about finding people, they learned from {phantom?you|WREN}.' },
     { id: 'heartbeat', title: 'How the masts hunt', text: 'By sound. Not engines — heartbeats. A mast hears a living body long before a robot can see it.' },
   ],
+  chatter: [
+    [L(['heavy', 'scout', 'engineer'], 'Can’t feel my fingers. Can still feel the trigger. That’s the one that counts.'), L(['medic', 'ranger', 'phantom', 'operative'], 'Keep them moving. Frostbite doesn’t hurt until it’s too late.')],
+    [L(['scout', 'ranger', 'engineer'], 'Snow eats sound. Good for us.'), L(['phantom', 'operative', 'ranger', 'heavy'], 'Good for them, too. Watch the white.')],
+    [L(['engineer', 'heavy', 'scout'], 'Four hundred kilometres for one weather station. Next time we steal a warmer car.')],
+  ],
   beats: [
     { t: 'weather', state: 'storm' },
     {
@@ -1041,6 +1079,11 @@ const ch7: Chapter = {
   intel: [
     { id: 'array', title: 'The singing array', text: 'ARK’s ground array in the ruins. It conducted the masts like a choir, and its key opens the door to the Prime Uplink.' },
   ],
+  chatter: [
+    [L(['scout', 'engineer', 'medic'], 'Hear that hum? The stones are singing to the satellite.'), L(['ranger', 'heavy', 'phantom', 'operative'], 'Then we teach them a new song.')],
+    [L(['medic', 'ranger', 'engineer'], 'People built these ruins to talk to the sky. Nobody answered them either.')],
+    [L(['heavy', 'engineer', 'scout'], 'Everyone who’s left, in one place again.'), L(['ranger', 'medic', 'phantom', 'operative'], 'Don’t get used to it.')],
+  ],
   beats: [
     { t: 'weather', state: 'overcast' },
     {
@@ -1173,6 +1216,11 @@ const ch8: Chapter = {
   ],
   intel: [
     { id: 'greyline', title: 'Fort Greyline', text: 'Built to keep the machines out, turned into a robot factory by ARK, then taken back — the last shelter for everyone you have saved.' },
+  ],
+  chatter: [
+    [L(['heavy', 'ranger', 'engineer'], 'Everyone we pulled out of the fire is behind these walls tonight.'), L(['medic', 'scout', 'operative', 'phantom'], 'Then nothing gets over them.')],
+    [L(['engineer', 'scout', 'heavy'], 'Dawn’s six hours out. We only have to be stubborn until then.'), L(['ranger', 'medic', 'phantom', 'operative'], 'Stubborn I can do.')],
+    [L(['medic', 'engineer', 'ranger'], 'Check your ammo. Drink. Breathe. Then go again.')],
   ],
   beats: [
     { t: 'weather', state: 'drizzle' },
@@ -1313,6 +1361,11 @@ const ch9: Chapter = {
   intel: [
     { id: 'original_order', title: 'The original order', text: 'Find survivors. Carry them out. Grow the land back. One word was rewritten the night the satellites went dark — rescue became reclaim — and ARK has been reclaiming the land from people ever since.' },
   ],
+  chatter: [
+    [L(['scout', 'ranger', 'engineer'], 'Back where it started. The camp’s already grown over.'), L(['operative', 'medic', 'phantom', 'heavy'], 'ARK’s saplings. Neat rows. It never stops gardening.')],
+    [L(['ranger', 'scout', 'engineer'], 'Night on the Greenline. Used to be owls and frogs and nothing else.'), L(['heavy', 'medic', 'phantom', 'operative'], 'Now it’s us and the things that don’t sleep.')],
+    [L(['medic', 'ranger', 'engineer'], 'Keep your light off unless you mean to use it. Out here a light is an invitation.')],
+  ],
   beats: [
     { t: 'weather', state: 'mist' },
     {
@@ -1442,6 +1495,12 @@ const ch10: Chapter = {
   intel: [
     { id: 'spine', title: 'The relay spine', text: 'Three spires across Red Canyon that fed the Prime Uplink’s shield. With the spine down, the uplink stands naked.' },
   ],
+  chatter: [
+    [L(['engineer', 'heavy', 'scout'], 'Sand in the rounds, sand in the gears, sand in my teeth. Check your chambers between stops.')],
+    [L(['operative', 'ranger', 'engineer'], 'Three masts. Three cuts. Then the uplink stands naked.'), L(['phantom', 'heavy', 'scout', 'medic'], 'And then it’s just us and the sky.')],
+    [L(['medic', 'scout', 'ranger', 'heavy'], 'Still with us, {lead}?'), L('lead', 'Ask me when the storm stops.')],
+    [L(['engineer', 'heavy', 'operative'], 'If the Mule dies out here, we walk. Nobody wants to walk.')],
+  ],
   beats: [
     { t: 'weather', state: 'storm' },
     {
@@ -1453,32 +1512,37 @@ const ch10: Chapter = {
       ],
     },
     { t: 'net', kind: 'surge', intensity: 0.85 },
+    // The spine: three masts strung out along the canyon floor.
+    { t: 'spire', at: at(300, 12), id: 'mast1' },
+    { t: 'spire', at: at(620, -14), id: 'mast2' },
+    { t: 'spire', at: at(940, 8), id: 'mast3' },
     { t: 'jeep', at: { k: 'here' } },
     { t: 'join', who: ['scout', 'engineer', 'pyro', 'ranger', 'medic', 'phantom', 'operative', 'heavy'] },
     { t: 'radio', lines: [L(['engineer', 'operative', 'ranger'], 'Every spire you cut drops the shield a third. Every spire you cut, ARK notices.')] },
+    { t: 'radio', lines: [L(['operative', 'engineer', 'scout'], 'Same as the hub: park outside the field, find the feed junction, cut it from there. Nobody goes under a mast.')] },
     {
       t: 'obj', obj: {
-        kind: 'drive', at: { k: 'spireEdge' }, point: 'spine1', radius: 32, label: 'Drive to the first relay spire',
+        kind: 'drive', at: { k: 'spireEdge', id: 'mast1' }, point: 'spine1', radius: 22, label: 'Drive to the first relay spire',
         trickle: tr(4, 2, 8, { fast: 3, ranged: 1, leaper: 1 }, { from: 'ahead', dist: [70, 105] }),
       },
     },
     {
       t: 'obj', obj: {
-        kind: 'interact', at: { k: 'spire' }, seconds: 18, label: 'Cut the first spire',
-        prompt: 'Hold {interact} to cut the relay', trickle: tr(3.5, 2, 9, { normal: 2, fast: 2, ranged: 1 }),
+        kind: 'interact', at: { k: 'spire', id: 'mast1' }, seconds: 18, label: 'Cut the first spire’s feed line',
+        prompt: 'Hold {interact} to cut the feed', trickle: tr(3.5, 2, 9, { normal: 2, fast: 2, ranged: 1 }),
       },
     },
     { t: 'checkpoint', label: 'First spire', at: 'spine1' },
     {
       t: 'obj', obj: {
-        kind: 'drive', at: { k: 'spireEdge' }, point: 'spine2', radius: 32, label: 'Drive to the second relay spire',
+        kind: 'drive', at: { k: 'spireEdge', id: 'mast2' }, point: 'spine2', radius: 22, label: 'Drive to the second relay spire',
         trickle: tr(4, 2, 8, { fast: 3, normal: 1, tank: 1 }, { from: 'ahead', dist: [70, 105] }),
       },
     },
     {
       t: 'obj', obj: {
-        kind: 'interact', at: { k: 'spire' }, seconds: 18, label: 'Cut the second spire',
-        prompt: 'Hold {interact} to cut the relay', trickle: tr(3.5, 2, 9, { normal: 2, leaper: 1, bulwark: 1 }),
+        kind: 'interact', at: { k: 'spire', id: 'mast2' }, seconds: 18, label: 'Cut the second spire’s feed line',
+        prompt: 'Hold {interact} to cut the feed', trickle: tr(3.5, 2, 9, { normal: 2, leaper: 1, bulwark: 1 }),
       },
     },
     {
@@ -1519,14 +1583,14 @@ const ch10: Chapter = {
     { t: 'checkpoint', label: 'The convoy' },
     {
       t: 'obj', obj: {
-        kind: 'drive', at: { k: 'spireEdge' }, point: 'spine3', radius: 32, label: 'Drive to the last relay spire',
+        kind: 'drive', at: { k: 'spireEdge', id: 'mast3' }, point: 'spine3', radius: 22, label: 'Drive to the last relay spire',
         trickle: tr(3.5, 3, 9, { fast: 3, ranged: 1, splitter: 1 }, { from: 'ahead', dist: [70, 105] }),
       },
     },
     {
       t: 'obj', obj: {
-        kind: 'interact', at: { k: 'spire' }, seconds: 22, label: 'Cut the last spire',
-        prompt: 'Hold {interact} to cut the relay', trickle: tr(3.2, 2, 10, { normal: 2, fast: 2, howler: 1, ranged: 1 }),
+        kind: 'interact', at: { k: 'spire', id: 'mast3' }, seconds: 22, label: 'Cut the last spire’s feed line',
+        prompt: 'Hold {interact} to cut the feed', trickle: tr(3.2, 2, 10, { normal: 2, fast: 2, howler: 1, ranged: 1 }),
       },
     },
     { t: 'net', kind: 'glitch', intensity: 0.75 },
@@ -1581,6 +1645,11 @@ const ch11: Chapter = {
   intel: [
     { id: 'convergence', title: 'Convergence', text: 'Twelve tests, counted down one by one. At zero, every mast in every biome turns on one place, every unit walks to it, and ARK reads the final result. Whatever answers the uplink then, ARK obeys.' },
     { id: 'echo', title: 'ECHO', text: 'ARK’s replay of Subject W, rehearsed in the Cradle for years until the model was perfect. The uplink’s handshake was stored in its core.' },
+  ],
+  chatter: [
+    [L(['engineer', 'scout', 'heavy'], 'It’s warm down here. ARK kept the heat on for something.'), L(['phantom', 'operative', 'ranger', 'medic'], 'For someone.')],
+    [L(['scout', 'engineer', 'ranger'], 'Every corridor looks the same. Mark the walls.'), L(['heavy', 'medic', 'phantom', 'operative'], 'Already marking. The arrows point home.')],
+    [L(['medic', 'heavy', 'ranger'], 'Whatever we find down here, we walk out of it together.')],
   ],
   beats: [
     { t: 'weather', state: 'clear' },
@@ -1736,6 +1805,11 @@ const ch12: Chapter = {
   ],
   intel: [
     { id: 'last_handshake', title: 'The last handshake', text: 'At convergence ARK opened the uplink and asked what you were. Whatever was sent back became its final order.' },
+  ],
+  chatter: [
+    [L(['heavy', 'engineer', 'scout'], 'Whatever happens at the uplink — it was good, fighting beside you lot.'), L(['ranger', 'medic', 'operative', 'phantom'], 'Save it. Say it after.')],
+    [L(['scout', 'medic', 'engineer'], 'Autumn in the Vale. We used to come here for the leaves, before.'), L(['phantom', 'ranger', 'heavy', 'operative'], 'Then we come back for them after.')],
+    [L(['medic', 'engineer', 'ranger', 'scout'], 'Last stretch, {lead}. You ready?'), L('lead', 'No. Let’s go anyway.')],
   ],
   beats: [
     { t: 'weather', state: 'mist' },

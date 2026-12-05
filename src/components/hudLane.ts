@@ -17,7 +17,7 @@ import { useId, useLayoutEffect, useSyncExternalStore, type RefObject } from 're
  * by construction can never overlap — whatever combination is on screen.
  *
  *   top    (from the top edge, centred): modifier → tutorial → boss → banner →
- *          wave → power → combo → toast → callout
+ *          threat → wave → power → combo → toast → callout
  *   bottom (from the bottom edge, centred): hudCenter → vehicle → prompt →
  *          tutorial → callout
  *   left   (from the top, left column): hudPanel (touch) → objective →
@@ -32,14 +32,14 @@ import { useId, useLayoutEffect, useSyncExternalStore, type RefObject } from 're
  */
 export type Lane = 'top' | 'bottom' | 'left';
 export type LaneSlot =
-  | 'modifier' | 'tutorial' | 'boss' | 'banner' | 'wave' | 'power' | 'combo' | 'toast' | 'callout'
+  | 'modifier' | 'tutorial' | 'boss' | 'banner' | 'threat' | 'wave' | 'power' | 'combo' | 'toast' | 'callout'
   | 'hudCenter' | 'hudPanel' | 'achievements' | 'perks' | 'feed'
   // Story mode: the objective tracker + radio card (left), the Mule's
   // speedometer and the interact prompt (bottom).
   | 'objective' | 'squad' | 'comms' | 'vehicle' | 'prompt';
 
 const ORDER: Record<Lane, readonly LaneSlot[]> = {
-  top: ['modifier', 'tutorial', 'boss', 'banner', 'wave', 'power', 'combo', 'toast', 'callout'],
+  top: ['modifier', 'tutorial', 'boss', 'banner', 'threat', 'wave', 'power', 'combo', 'toast', 'callout'],
   bottom: ['hudCenter', 'vehicle', 'prompt', 'tutorial', 'callout'],
   left: ['hudPanel', 'objective', 'squad', 'comms', 'achievements', 'perks', 'feed'],
 };

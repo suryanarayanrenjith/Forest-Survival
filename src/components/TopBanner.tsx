@@ -24,6 +24,10 @@ export interface TopBannerItem {
   accent?: string;
   /** On-screen time in ms. */
   ms?: number;
+  /** Art box width (px, desktop) — an icon wants a square, a gun a long strip. Default 236. */
+  artWidth?: number;
+  /** Title size (px, desktop) for long titles (an objective line). Default 46. */
+  titleSize?: number;
 }
 
 const EASE_OUT = [0.16, 1, 0.3, 1] as const;
@@ -35,6 +39,9 @@ const TopBanner = ({ item, onDone, compact = false, slot = 'banner' }: {
 }) => {
   const accent = item.accent ?? '#2ee8b4';
   const ms = item.ms ?? 3800;
+  // An icon (not a gun strip) frees the band up: tighter padding, more room
+  // for a long title in the narrow desktop lane (520 px at 1280 wide).
+  const dense = (item.artWidth ?? 236) < 160;
   // Stacks in the top-centre lane (hudLane) — never over the boss bar,
   // combo / streak stack or the wave band, whatever else is showing.
   const rootRef = useRef<HTMLDivElement>(null);
@@ -69,11 +76,11 @@ const TopBanner = ({ item, onDone, compact = false, slot = 'banner' }: {
           animate={{ x: '320%' }}
           transition={{ duration: 1.1, delay: 0.3, ease: [0.3, 0, 0.2, 1] }}
         />
-        <div className={`relative flex items-center justify-center ${compact ? 'gap-4 px-6 py-3' : 'gap-8 px-16 py-5'}`}>
+        <div className={`relative flex items-center justify-center ${compact ? 'gap-4 px-6 py-3' : dense ? 'gap-5 px-9 py-4' : 'gap-8 px-16 py-5'}`}>
           {item.art && (
             <m.div
               className="banner-art flex-shrink-0"
-              style={{ width: compact ? 128 : 236, height: compact ? 48 : 86 }}
+              style={{ width: compact ? Math.round((item.artWidth ?? 236) * 0.54) : item.artWidth ?? 236, height: compact ? 48 : 86 }}
               initial={{ x: 60, opacity: 0 }}
               animate={{ x: 0, opacity: 1, transition: { type: 'spring', stiffness: 260, damping: 26, delay: 0.16 } }}
             >
@@ -90,8 +97,8 @@ const TopBanner = ({ item, onDone, compact = false, slot = 'banner' }: {
               {item.eyebrow}
             </m.div>
             <m.div
-              className={`font-display mt-1 uppercase leading-none text-white ${compact ? 'text-[24px]' : 'text-[46px]'}`}
-              style={{ letterSpacing: '0.06em' }}
+              className={`font-display mt-1 uppercase leading-none text-white ${item.titleSize ? '' : compact ? 'text-[24px]' : 'text-[46px]'}`}
+              style={{ letterSpacing: '0.06em', ...(item.titleSize ? { fontSize: compact ? Math.round(item.titleSize * 0.55) : item.titleSize, lineHeight: 1.08 } : null) }}
               initial={{ opacity: 0, y: 14, scale: 1.08 }}
               animate={{ opacity: 1, y: 0, scale: 1, transition: { type: 'spring', stiffness: 300, damping: 22, delay: 0.28 } }}
             >

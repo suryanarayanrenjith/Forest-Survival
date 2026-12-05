@@ -263,6 +263,10 @@ function solveArm(
 const _origin = new THREE.Vector3();
 const _hand = new THREE.Vector3();
 const _support = new THREE.Vector3();
+const _grip2 = new THREE.Vector3();
+const _mag = new THREE.Vector3();
+const _pouch = new THREE.Vector3();
+const _cantQ = new THREE.Quaternion();
 const _wx = new THREE.Vector3();
 const _wy = new THREE.Vector3();
 const _wz = new THREE.Vector3();
@@ -280,11 +284,16 @@ function toModel(out: THREE.Vector3, px: number, py: number, pz: number, s: numb
  * Pose the weapon + both arms + head for this frame.
  * `pitch` = aim pitch (rad, + = looking up). `sway` adds the walk's carry
  * motion (small, 0..1 scale), `phase` the stride phase, `crouch` 0..1.
+ * `kick` (0..1, decaying) is a shot's recoil: the gun drives back into the
+ * shoulder and the muzzle climbs, the arms riding it. `reload` (0..1 through
+ * a magazine change, 0 = not reloading): the gun cants and drops, the support
+ * hand strips the mag, goes to the belt pouch, seats a fresh one and returns.
  * The caller must yaw the model by −hold.turn relative to the aim.
  */
 export function poseAvatarHold(
   joints: ArmJoints, weapon: THREE.Object3D | null, type: WeaponType,
   pitch: number, sway: number, phase: number, crouch: number,
+  kick = 0, reload = 0,
 ): void {
   const hold = getHold(type);
   const s = hold.scale;
@@ -296,25 +305,37 @@ export function poseAvatarHold(
   const standOff = type === 'launcher' ? 0
     : type === 'minigun' ? Math.max(0, _fitWaist - RIG.torsoD / 2 * 0.95)
       : Math.max(0, _fitChest - CHEST_Z);
-  const p = Math.max(hold.pitchMin ?? -2, THREE.MathUtils.clamp(pitch, -1.1, 1.1) * hold.pitchScale);
+  const free = hold.mode === 'free';
+  // Reload envelope: in over the first 15 %, out over the last 15 %.
+  const rl = reload > 0 && reload < 1 ? reload : 0;
+  const env = rl > 0 ? sm(0, 0.15, rl) * (1 - sm(0.85, 1, rl)) : 0;
+  const aim = pitch + kick * (free ? 0.2 : 0.1) - env * (type === 'minigun' ? 0.15 : 0.5);
+  const p = Math.max(hold.pitchMin ?? -2, THREE.MathUtils.clamp(aim, -1.1, 1.1) * hold.pitchScale);
   // Bore direction in model space: counter-rotated by the stance turn.
   const cp = Math.cos(p);
   _wz.set(Math.sin(hold.turn) * cp, Math.sin(p), Math.cos(hold.turn) * cp);
   _wx.crossVectors(_up, _wz).normalize();          // weapon +X (support side)
   _wy.crossVectors(_wz, _wx);
+  if (env > 0) {
+    // Cant the magwell toward the support hand.
+    _cantQ.setFromAxisAngle(_wz, env * 0.55);
+    _wx.applyQuaternion(_cantQ);
+    _wy.applyQuaternion(_cantQ);
+  }
   // Carry bob with the stride (muted so the muzzle stays on target), and a
   // crouch settles the gun a touch lower into the shoulder.
   const bobY = Math.sin(phase * 2) * 0.03 * sway - crouch * 0.04;
   const bobX = Math.sin(phase) * 0.02 * sway;
   const ax = hold.anchor[0] + bobX, ay = hold.anchor[1] + bobY, az = hold.anchor[2] + standOff;
-  if (hold.mode === 'shoulder') {
-    // Origin such that the BUTT lands on the anchor.
+  if (!free) {
+    // Origin such that the BUTT lands on the anchor — driven back by the kick.
     _origin.set(ax, ay, az)
       .addScaledVector(_wx, -hold.butt[0] * s)
       .addScaledVector(_wy, -hold.butt[1] * s)
-      .addScaledVector(_wz, -hold.butt[2] * s);
+      .addScaledVector(_wz, -hold.butt[2] * s - kick * 0.08);
   } else {
-    _origin.set(ax, ay, az).addScaledVector(_wz, hold.reach);
+    // Arms out: the recoil folds the elbows a little; a reload draws it in.
+    _origin.set(ax, ay, az).addScaledVector(_wz, hold.reach - kick * 0.14 - env * 0.3);
   }
   if (weapon) {
     weapon.position.copy(_origin);
@@ -340,8 +361,21 @@ export function poseAvatarHold(
       _support.addScaledVector(_wz, -THREE.MathUtils.clamp(back, 0, hold.slide * s));
     }
   }
+  if (rl > 0) {
+    // The magazine change: grip → magwell (strip) → belt pouch → magwell
+    // (seat) → back on the grip. Magwell just ahead of the strong hand.
+    _grip2.copy(_support);
+    if (free) toModel(_mag, 0, hold.grip[1] - 0.2, hold.grip[2], s);
+    else toModel(_mag, 0, hold.grip[1] - 0.12, hold.grip[2] + (type === 'minigun' ? 0.25 : 0.22), s);
+    _pouch.set(_fitHalfW * 0.78, RIG.beltTopY + 0.12, _fitWaist + 0.14);
+    if (rl < 0.3) _support.lerpVectors(_grip2, _mag, sm(0.08, 0.3, rl));
+    else if (rl < 0.52) _support.lerpVectors(_mag, _pouch, sm(0.3, 0.52, rl));
+    else if (rl < 0.76) _support.lerpVectors(_pouch, _mag, sm(0.52, 0.76, rl));
+    else _support.lerpVectors(_mag, _grip2, sm(0.76, 0.94, rl));
+  }
   solveArm(joints.leftShoulder, joints.leftElbow, _restL, _support, _poleL, -1);
 
-  // Head looks down the sights: undo the stance turn, follow the pitch.
-  joints.headJoint.rotation.set(-THREE.MathUtils.clamp(pitch, -0.8, 0.8) * 0.85, hold.turn * 0.85, 0, 'YXZ');
+  // Head looks down the sights (undo the stance turn, follow the pitch) —
+  // and down at the gun while the hands work a reload.
+  joints.headJoint.rotation.set(-THREE.MathUtils.clamp(pitch, -0.8, 0.8) * 0.85 + env * 0.32, hold.turn * 0.85 * (1 - env * 0.4), 0, 'YXZ');
 }

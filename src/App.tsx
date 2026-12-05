@@ -10,7 +10,10 @@ import './utils/textureDefaults';
 import { configureSunShadows, setAtmosphericFog, resetAtmosphericFog, sunShadowUniforms } from './utils/AdvancedLighting';
 import { useRef, useEffect, useState, useCallback, lazy, Suspense, type CSSProperties } from 'react';
 import * as THREE from 'three';
-import { GraduationCap, Play, Home, MousePointerClick, ShieldAlert } from 'lucide-react';
+import {
+  GraduationCap, Play, Home, MousePointerClick, ShieldAlert,
+  Navigation, Car, Crosshair, ShieldHalf, Cable, Package, Skull, HeartPulse, Timer, Link2, Cpu,
+} from 'lucide-react';
 import { Analytics } from '@vercel/analytics/react';
 import { SpeedInsights } from '@vercel/speed-insights/react';
 import { GunModel, MELEE_CAPABLE_WEAPONS, TWO_HAND_RELOAD, type WeaponType as GunWeaponType, type ReloadCue, type ReloadStyle, SCOPE_TAKEOVER, OVERCLOCK_DURATION } from './utils/GunModel';
@@ -334,6 +337,17 @@ interface StoryEvents {
   commend(id: string): void;
   fall(): void;
   fail(reason: string): void;
+}
+
+/**
+ * Lock the pointer to the canvas. requestPointerLock() returns a promise in
+ * current browsers, and a refused lock (Esc pressed a moment ago, no user
+ * gesture yet, an unfocused tab) REJECTS it — every call site goes through
+ * here so a refusal is never an uncaught error; the next click just retries.
+ */
+function lockPointer(el: Element | null | undefined): void {
+  if (!el) return;
+  try { void Promise.resolve(el.requestPointerLock()).catch(() => { /* refused — retried on the next click */ }); } catch { /* unsupported */ }
 }
 
 function hudKeyLabel(code: string): string {
@@ -2025,7 +2039,7 @@ const ForestSurvivalGame = () => {
           if (!renderer.domElement || document.pointerLockElement) return;
           try {
             renderer.domElement.focus();
-            renderer.domElement.requestPointerLock();
+            lockPointer(renderer.domElement);
           } catch (err) {
             console.warn('[App] Pointer lock attempt failed:', err);
           }
@@ -2048,7 +2062,7 @@ const ForestSurvivalGame = () => {
           if (!document.pointerLockElement && renderer.domElement) {
             try {
               renderer.domElement.focus();
-              renderer.domElement.requestPointerLock();
+              lockPointer(renderer.domElement);
             } catch {
               // Ignore; user can still click canvas manually if browser blocks lock
             }
@@ -9076,7 +9090,7 @@ const ForestSurvivalGame = () => {
         if (paused) {
           document.exitPointerLock();
         } else if (!tutorialActiveRef.current && !touchControls.enabled) {
-          renderer.domElement.requestPointerLock();
+          lockPointer(renderer.domElement);
         }
         return;
       }
@@ -9287,7 +9301,7 @@ const ForestSurvivalGame = () => {
       // Left click to lock pointer (skip during tutorial popup, and on touch
       // devices which control the camera via the on-screen look surface).
       if (e.button === 0 && !isGameOver && !paused && !tutorialActiveRef.current && !touchControls.enabled && document.pointerLockElement !== renderer.domElement) {
-        renderer.domElement.requestPointerLock();
+        lockPointer(renderer.domElement);
       }
 
       // Ensure canvas has focus for keyboard input (especially important for multiplayer)
@@ -9311,7 +9325,7 @@ const ForestSurvivalGame = () => {
       if (document.pointerLockElement === renderer.domElement) {
         document.exitPointerLock();
       } else if (!isGameOver && !paused && !tutorialActiveRef.current) {
-        renderer.domElement.requestPointerLock();
+        lockPointer(renderer.domElement);
       }
     };
 
@@ -10059,7 +10073,7 @@ const ForestSurvivalGame = () => {
       // player always gets control back with a single click.
       if (!touchControls.enabled && !isGameOver && !paused && !tutorialActiveRef.current
           && renderer.domElement && document.pointerLockElement !== renderer.domElement) {
-        renderer.domElement.requestPointerLock();
+        lockPointer(renderer.domElement);
         // Tutorial: a step transition just called exitPointerLock() moments
         // ago (see the step-sync block), and browsers rate-limit how soon a
         // re-lock request after that can actually succeed. If a click lands
@@ -10131,7 +10145,7 @@ const ForestSurvivalGame = () => {
 
     setTimeout(() => {
       if (renderer.domElement && !paused && !isGameOver && !tutorialActiveRef.current && !touchControls.enabled) {
-        renderer.domElement.requestPointerLock();
+        lockPointer(renderer.domElement);
       }
     }, 200);
 
@@ -21737,9 +21751,104 @@ const ForestSurvivalGame = () => {
         updateGameState();
       };
 
+      // ── The squad's rounds (real projectiles — SquadBallistics) ──
+      const _sqDir = new THREE.Vector3();
+      /** A squad round met a robot: the player's impact rules (shield arcs, head, overshield) + full feedback. */
+      const squadRoundHitEnemy = (e: Enemy, at: THREE.Vector3, dir: THREE.Vector3, r: { weapon: string; damage: number; heavy: boolean; aggro: Enemy | null; shooter: string }) => {
+        if (e.dead || e.health <= 0) return;
+        let dmg = r.damage;
+        const sc = ENEMY_SCALE[e.type] ?? 1;
+        if (e.type === 'bulwark' && isBlockedByBulwark(e.mesh.rotation.y, e.mesh.position.x, e.mesh.position.z, at.x, at.z)) {
+          dmg *= BULWARK_FRONT_DAMAGE;
+          e.bulwarkFlash = 1;
+          soundManager.playAt('impact_metal', at.x, at.y, at.z, 0.4, 1.35);
+          createParticles(at, 0x5fd8ff, 4);
+        }
+        if (revShieldUp(e)) { pingRevShield(e, at); return; }
+        _tempVec3.set(e.mesh.position.x, e.mesh.position.y + 1.9 * sc, e.mesh.position.z);
+        const crit = at.distanceTo(_tempVec3) < 0.8 * sc;
+        if (crit) dmg *= 1.6;
+        dmg = capBossHit(e, dmg);
+        if ((e.overshield ?? 0) > 0 && Date.now() < (e.overshieldUntil ?? 0)) {
+          const absorbed = Math.min(e.overshield!, dmg);
+          e.overshield! -= absorbed;
+          dmg -= absorbed;
+          createParticles(at, 0xd08cff, 3);
+          if (e.overshield! <= 0 && e.overshieldRing) { e.mesh.remove(e.overshieldRing); e.overshieldRing = undefined; }
+        }
+        e.health -= dmg;
+        e.damageFlashTime = Math.max(e.damageFlashTime, crit ? 0.5 : 0.3);
+        applyPoise(e, dmg * (crit ? 2 : 1));
+        // Weight behind the round: a small shove + the ragdoll's launch direction.
+        const kl = Math.hypot(dir.x, dir.z);
+        if (kl > 1e-4) {
+          const resist = e.type === 'boss' ? 0.05 : e.type === 'tank' ? 0.16 : e.type === 'fast' ? 0.42 : 0.3;
+          const shove = (r.heavy ? 0.26 : 0.16) * resist;
+          e.mesh.position.x += (dir.x / kl) * shove;
+          e.mesh.position.z += (dir.z / kl) * shove;
+          if (!e.hitImpulse) e.hitImpulse = new THREE.Vector3();
+          e.hitImpulse.set(dir.x / kl, 0, dir.z / kl);
+        }
+        robotSparks.push(new RobotHitSparks(scene, at, _sqDir.copy(dir), crit ? 14 : 8));
+        stampEnemyDamage(e, dmg, crit, at, undefined, dir);
+        if (gameSettingsManager.getSetting('impactFeedback')) {
+          impactBursts.push(new ImpactBurst(scene, at.clone(), crit ? 0xffcf4a : 0xffe6b0, crit ? 1.1 : 0.72));
+          spawnBulletShards(at, dir, Math.max(1, Math.round(3 * graphicsPreset.particleDensity)));
+        }
+        soundManager.playAt('hit', at.x, at.y, at.z, 0.34, 0.88 + Math.random() * 0.24);
+        const killed = e.health <= 0;
+        if (killed) handleEnemyKilled(e, crit);
+        else if (r.aggro) { e.allyAggressor = r.aggro; e.allyAggroUntil = Date.now() + ALLY_AGGRO_MS; }
+        squad.noteHit(r.shooter, killed);
+      };
+      /** A squad round met cover or the ground: a bullet hole, dust and the surface's sound. */
+      const squadRoundHitWorld = (at: THREE.Vector3, dir: THREE.Vector3, prop: { x: number; z: number; type?: string } | null, r: { weapon: string; heavy: boolean }) => {
+        let surf: 'ground' | 'wood' | 'stone' | 'metal' | 'soft' = 'ground';
+        let decal: 'ground' | 'cover' | 'rock' | 'wood' | 'metal' = 'ground';
+        if (prop) {
+          _decalNormal.set(at.x - prop.x, 0, at.z - prop.z);
+          if (_decalNormal.lengthSq() < 1e-6) _decalNormal.copy(dir).multiplyScalar(-1);
+          _decalNormal.y = 0.18;
+          const tall = prop.type === 'tree' || prop.type === 'cactus';
+          surf = (prop as TerrainObject).surface ?? (tall ? 'wood' : 'stone');
+          decal = surf === 'wood' ? 'wood' : surf === 'metal' ? 'metal' : tall ? 'cover' : 'rock';
+        } else {
+          _decalNormal.set(0, 1, 0);
+        }
+        bulletDecals.addDecal(at, _decalNormal, r.weapon === 'mounted' ? 'minigun' : r.weapon, decal);
+        emitDustPuffs(at, bulletDecals.tint(decal), r.heavy ? 6 : 3);
+        if (surf === 'stone' || surf === 'metal') createParticles(at, 0xffc27a, 3);
+        else if (surf === 'wood') createParticles(at, 0xc9a57a, 2);
+        soundManager.playAt(
+          surf === 'wood' ? 'impact_wood' : surf === 'metal' ? 'impact_metal' : surf === 'stone' ? 'impact_stone' : 'impact_dirt',
+          at.x, at.y, at.z, 0.28, 0.92 + Math.random() * 0.16,
+        );
+      };
+      const squadRounds = new rt.SquadBallistics({
+        acquire: (weapon) => {
+          const g = buildBullet(0xffe7a8);
+          const prof = TRACER_PROFILE[weapon === 'mounted' ? 'minigun' : weapon] ?? TRACER_PROFILE.rifle;
+          g.scale.set(prof.w, prof.w, prof.l);
+          scene.add(g);
+          return g;
+        },
+        release: (mesh) => {
+          scene.remove(mesh);
+          const g = mesh as THREE.Group;
+          g.scale.set(1, 1, 1);
+          for (let c = 0; c < g.children.length; c++) g.children[c].position.set(0, 0, 0);
+          if (_bulletMeshPool.length < 40) _bulletMeshPool.push(g);
+        },
+        groundY: visualGroundY,
+        props: (x, z, r) => storyObstacles(x, z, r),
+        enemies: () => enemies,
+        scale: (e) => ENEMY_SCALE[e.type] ?? 1,
+        hitEnemy: squadRoundHitEnemy,
+        hitWorld: squadRoundHitWorld,
+      });
+
       // ── The squad (and the player's own body for third-person shots) ──
       const storyFought = new Set<ClassId>([launch.lead]);
-      const _sqTo = new THREE.Vector3();
       const squad = new rt.StoryCompanions({
         rpm,
         player: camera.position,
@@ -21751,25 +21860,31 @@ const ForestSurvivalGame = () => {
         jeep: () => (jeep.isPlaced ? jeep : null),
         inJeep: () => storyInJeep,
         playerWeapon: () => currentWeapon,
-        fire: (from, target, damage, hit, heavy, aggro) => {
-          const tp = target.mesh.position;
-          const miss = hit ? 0 : 1;
-          _sqTo.set(
-            tp.x + miss * (Math.random() - 0.5) * 3.2,
-            tp.y + 1.2 * (ENEMY_SCALE[target.type] ?? 1) + miss * Math.random() * 1.6,
-            tp.z + miss * (Math.random() - 0.5) * 3.2,
-          );
-          bulletTracers.push(new BulletTracer(scene, from, _sqTo, heavy ? 0xffc46b : 0xffe7a8));
-          muzzleFlashes.push(new MuzzleFlash(scene, from, 0xffaa44));
-          soundManager.playAt(heavy ? 'shoot_rifle' : 'shoot', from.x, from.y, from.z, heavy ? 0.42 : 0.3, 0.92 + Math.random() * 0.16);
-          if (hit) {
-            allyStrike(null, target, damage, from);
-            // The robot that got shot turns on the Warden who shot it.
-            if (aggro && !target.dead && target.health > 0) {
-              target.allyAggressor = aggro;
-              target.allyAggroUntil = Date.now() + ALLY_AGGRO_MS;
+        enemyScale: (e) => ENEMY_SCALE[e.type] ?? 1,
+        report: (from, weapon, heavy) => {
+          muzzleFlashes.push(new MuzzleFlash(scene, from, 0xffaa44, false));
+          soundManager.playAt(weapon === 'mounted' ? 'shoot_minigun' : `shoot_${weapon}`, from.x, from.y, from.z, heavy ? 0.4 : 0.3, 0.94 + Math.random() * 0.12);
+        },
+        round: (from, dir, weapon, damage, heavy, aggro, shooter) => squadRounds.fire(from, dir, { weapon, damage, heavy, aggro, shooter }),
+        safe: (x, z, out) => {
+          out.x = x; out.z = z;
+          if (!uplinkNet) return false;
+          let moved = false;
+          for (let pass = 0; pass < 2; pass++) {
+            let any = false;
+            for (const sp of uplinkNet.spires) {
+              if (sp.silenced || sp.damped) continue;
+              const dx = out.x - sp.x, dz = out.z - sp.z;
+              const d = Math.hypot(dx, dz);
+              const R = uplinkNet.fieldRadius + 3;
+              if (d >= R) continue;
+              out.x = sp.x + (d > 1e-3 ? dx / d : 1) * R;
+              out.z = sp.z + (d > 1e-3 ? dz / d : 0) * R;
+              any = moved = true;
             }
+            if (!any) break;
           }
+          return moved;
         },
         bark: (who, text) => storyDirector?.bark(who, text),
         sound: (name, x, y, z, volume, rate = 1) => soundManager.playAt(name, x, y, z, volume, rate),
@@ -22249,12 +22364,59 @@ const ForestSurvivalGame = () => {
           if (wheelOpen) closeWheel(false);
           try { if (typeof document.exitPointerLock === 'function') document.exitPointerLock(); } catch { /* iOS Safari */ }
         } else if (!touchControls.enabled && !isGameOver) {
-          try { void Promise.resolve(renderer.domElement.requestPointerLock()).catch(() => { /* needs a gesture */ }); } catch { /* unsupported */ }
+          lockPointer(renderer.domElement);
         }
+      };
+      // "New objective" — the big top banner (same band as a weapon unlock):
+      // what to do, where, and how, the moment the objective goes live. It
+      // jumps the queue (right behind whatever is on screen) and replaces any
+      // objective banner still waiting, so it is never stale or dropped.
+      const OBJ_ICON = {
+        reach: Navigation, drive: Car, assault: Crosshair, hold: ShieldHalf, interact: Cable, collect: Package,
+        boss: Skull, survive: HeartPulse, escape: Timer, hijack: Link2, hack: Cpu,
+      } as const;
+      const objectiveBanner = (o: ObjectiveView) => {
+        const m = o.meters !== null && o.meters > 6 ? ` · ${o.meters} m` : '';
+        const key = touchControls.enabled ? 'the action button' : hudKeyLabel(kb().inspect);
+        const n = o.count ?? 0;
+        const sub = (() => {
+          switch (o.kind) {
+            case 'reach': return `Follow the beacon${m}`;
+            case 'drive': return `${storyInJeep ? 'Follow' : 'Get in the Mule and follow'} the beacon${m}`;
+            case 'assault': return n > 1 ? `${n} waves inbound — clear them all` : 'Clear them out';
+            case 'hold': return `Get in the ring and hold it for ${o.seconds ?? 0}s${m}`;
+            case 'interact': return `Follow the marker, then hold ${key}${m}`;
+            case 'collect': return `Follow the markers — recover all ${n}`;
+            case 'boss': return 'Bring it down';
+            case 'survive': return `Stay alive for ${o.seconds ?? 0}s`;
+            case 'escape': return `Reach the beacon in ${o.seconds ?? 0}s${m}`;
+            case 'hijack': return `Throw a Hijack spike — turn ${n} robot${n === 1 ? '' : 's'}`;
+            case 'hack': return `Fire Subverter chips — hack ${n} robot${n === 1 ? '' : 's'}`;
+          }
+        })();
+        const accent = `#${o.color.toString(16).padStart(6, '0')}`;
+        const Icon = OBJ_ICON[o.kind];
+        const len = o.label.length;
+        const item: TopBannerItem = {
+          id: `story-obj-${o.key}-${performance.now()}`,
+          eyebrow: 'New objective',
+          title: o.label,
+          subtitle: sub,
+          art: (
+            <div className="flex h-full w-full items-center justify-center" style={{ color: accent }}>
+              <Icon style={{ width: 58, height: 58, filter: `drop-shadow(0 0 14px ${accent}66)` }} strokeWidth={1.6} />
+            </div>
+          ),
+          artWidth: 76,
+          titleSize: len <= 20 ? 38 : len <= 32 ? 31 : 27,
+          accent,
+          ms: 4200,
+        };
+        setTopBanners((q) => (q.length ? [q[0], item, ...q.slice(1).filter((b) => !b.id.startsWith('story-obj-'))].slice(0, 6) : [item]));
       };
       const host: StoryHost = {
         ui: {
-          objective: (o) => setStoryObjective(o),
+          objective: (o) => { setStoryObjective(o); if (o) objectiveBanner(o); },
           line: (l) => {
             // Harness transcript (dev builds only): every line actually shown.
             if (import.meta.env.DEV && l) {
@@ -22293,6 +22455,30 @@ const ForestSurvivalGame = () => {
         },
         silenceSpire: (i) => uplinkNet?.silence(i),
         dampSpire: (i, on) => uplinkNet?.damp(i, on),
+        raiseSpire: (x, z) => {
+          if (!uplinkNet) return -1;
+          // A live mast already standing close enough IS the story's mast.
+          let best = -1, bestD = 110 * 110;
+          for (let i = 0; i < uplinkNet.spires.length; i++) {
+            const sp = uplinkNet.spires[i];
+            if (sp.silenced) continue;
+            const d = (sp.x - x) * (sp.x - x) + (sp.z - z) * (sp.z - z);
+            if (d < bestD) { bestD = d; best = i; }
+          }
+          if (best >= 0) return best;
+          // addUplinkSpire clears its own footprint (props + hazards) and walls the base.
+          addUplinkSpire(x, z);
+          const sp = uplinkNet.spires[uplinkNet.spires.length - 1];
+          // Stand it on the ground now (the network eases yOffset in otherwise).
+          sp.yOffset = visualGroundY(sp.x, sp.z);
+          sp.group.position.y = sp.yOffset;
+          return uplinkNet.spires.length - 1;
+        },
+        spireInfo: (i) => {
+          const sp = uplinkNet?.spires[i];
+          return sp ? { x: sp.x, z: sp.z, silenced: sp.silenced === true } : null;
+        },
+        fieldRadius: () => uplinkNet?.fieldRadius ?? 55,
         ensureKit: (kind) => {
           if (kind === 'hijack') {
             if (grenadeCount.hijack < 2) { grenadeCount.hijack = 2; showPowerMessage('Hijack spikes · 2 ready', 1600); updateGameState(); }
@@ -22309,8 +22495,11 @@ const ForestSurvivalGame = () => {
         siteNear: (x, z) => {
           let best: { x: number; z: number } | null = null;
           let bestD = 700 * 700;
+          // A site inside (or hugging) a live relay field is never an objective.
+          const keepOut = (uplinkNet?.fieldRadius ?? 55) + 30;
           for (const site of worldSites.values()) {
             if (lootedSites.has(site.key)) continue;
+            if (uplinkNet?.spires.some((sp) => !sp.silenced && Math.hypot(sp.x - site.x, sp.z - site.z) < keepOut)) continue;
             const d = (site.x - x) * (site.x - x) + (site.z - z) * (site.z - z);
             if (d < bestD) { bestD = d; best = { x: site.x, z: site.z }; }
           }
@@ -22373,6 +22562,16 @@ const ForestSurvivalGame = () => {
         spawn: storySpawn,
         spawnBoss: storySpawnBoss,
         hostiles: livingEnemyCount,
+        hostileWithin: (r) => {
+          const r2 = r * r;
+          for (let k = 0; k < enemies.length; k++) {
+            const e = enemies[k];
+            if (e.dead || e.hijacked) continue;
+            const dx = e.mesh.position.x - camera.position.x, dz = e.mesh.position.z - camera.position.z;
+            if (dx * dx + dz * dz < r2) return true;
+          }
+          return false;
+        },
         removeHostiles: storyRemoveHostiles,
         setThreat: (lvl) => { wave = Math.max(1, Math.round(lvl)); updateGameState(); },
         heal: () => { health = playerMaxHealth; updateGameState(); },
@@ -22538,6 +22737,7 @@ const ForestSurvivalGame = () => {
           jeep.setLamps(THREE.MathUtils.clamp(atmosphericSettings.starIntensity, 0, 1), storyInJeep && input.throttle < -0.1 && jeep.speed > 1);
         }
         squad.update(dt, !storyCinematic && !storyFrozen);
+        squadRounds.update(dt);
         if (storyAlighting && squad.selfAlighted) storyFinishAlight();
         rpm.update(rawDt, camera);
         props.update(clock.getElapsedTime(), camera.position.x, camera.position.z);
@@ -22602,7 +22802,7 @@ const ForestSurvivalGame = () => {
         }
         if (storyInJeep) {
           if (!touchControls.enabled && !paused && !isGameOver && document.pointerLockElement !== renderer.domElement) {
-            try { void Promise.resolve(renderer.domElement.requestPointerLock()).catch(() => { /* needs a gesture */ }); } catch { /* unsupported */ }
+            lockPointer(renderer.domElement);
           }
           return true;
         }
@@ -22649,6 +22849,7 @@ const ForestSurvivalGame = () => {
         storySquadProxies = null;
         storyEngine?.stop(0.1);
         storyEngine = null;
+        squadRounds.dispose();
         squad.dispose();
         rpm.dispose();
         jeep.dispose();
@@ -22688,6 +22889,9 @@ const ForestSurvivalGame = () => {
           heal: () => { if (!playerEliminated) { health = Math.max(health, 100); updateGameState(); } },
           arsenal: () => [...unlockedWeapons],
           mates: () => squad.debug(),
+          rounds: () => ({ fired: squadRounds.fired, struck: squadRounds.struck, inFlight: squadRounds.inFlight }),
+          point: () => storyDirector?.debugPoint() ?? null,
+          calm: () => { storyDirector?.debugQuiet(); storyRemoveHostiles(); },
         };
       }
     }
@@ -24630,7 +24834,7 @@ const ForestSurvivalGame = () => {
             // automatically the moment the step hands over.
             tutorialActiveRef.current = false;
             const canvas = mountRef.current?.querySelector('canvas');
-            if (canvas && !isTouch) (canvas as HTMLCanvasElement).requestPointerLock();
+            if (canvas && !isTouch) lockPointer(canvas as HTMLCanvasElement);
           }}
           onEndTutorial={() => {
             // Bail out entirely. Clearing `tutorialRunningRef` FIRST is what
@@ -24641,7 +24845,7 @@ const ForestSurvivalGame = () => {
             tutorialRef.current?.setEnabled(false);
             tutorialActiveRef.current = false;
             const canvas = mountRef.current?.querySelector('canvas');
-            if (canvas && !isTouch) (canvas as HTMLCanvasElement).requestPointerLock();
+            if (canvas && !isTouch) lockPointer(canvas as HTMLCanvasElement);
           }}
         />
       )}
@@ -24685,7 +24889,7 @@ const ForestSurvivalGame = () => {
                     // clicking this card.
                     tutorialActiveRef.current = false;
                     const canvas = mountRef.current?.querySelector('canvas');
-                    if (canvas && !isTouch) (canvas as HTMLCanvasElement).requestPointerLock();
+                    if (canvas && !isTouch) lockPointer(canvas as HTMLCanvasElement);
                   }}
                   className="font-hud flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-[12px] font-bold uppercase tracking-[0.18em] text-[#04130a] transition-all hover:-translate-y-0.5 hover:brightness-110"
                   style={{ background: 'linear-gradient(135deg, #34d399, #22c55e)', boxShadow: '0 8px 28px -8px rgba(52,211,153,0.6)' }}

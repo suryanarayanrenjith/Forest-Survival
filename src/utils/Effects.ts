@@ -115,7 +115,12 @@ export class MuzzleFlash {
   lifetime: number = 0;
   private _initialIntensity: number;
 
-  constructor(scene: THREE.Scene, position: THREE.Vector3, _color: number) {
+  /**
+   * `withLight` = borrow one of the (3) pooled muzzle lights. Squad / NPC
+   * flashes pass false: sustained squad fire would otherwise hold every pooled
+   * light and the player's own shots would stop lighting the scene.
+   */
+  constructor(scene: THREE.Scene, position: THREE.Vector3, _color: number, withLight = true) {
     // Force realistic gun fire colors - yellow/orange (ignore passed color)
     const fireColor = 0xffaa00;
 
@@ -123,7 +128,9 @@ export class MuzzleFlash {
     // lights live in world space (scene-parented) and are toggled via
     // intensity rather than scene.add/remove, eliminating the per-shot
     // recompile stutter the user reported.
-    if (_muzzleLightAcquire) {
+    if (!withLight) {
+      this.light = null;
+    } else if (_muzzleLightAcquire) {
       this.light = _muzzleLightAcquire();
       if (this.light) {
         this.light.color.setHex(fireColor);

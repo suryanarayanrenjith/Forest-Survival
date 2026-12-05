@@ -6,6 +6,7 @@
 export { StoryDirector } from './StoryDirector';
 export { StoryJeep, JEEP_MAX_SPEED } from './StoryJeep';
 export { StoryCompanions } from './StoryCompanions';
+export { SquadBallistics } from './SquadBallistics';
 export { StoryProps } from './StoryProps';
 export { registerStorySounds, STORY_SOUNDS } from './storySounds';
 export { buildLaunch, mergeSquad, describeChanges, epilogueFates, endingFor } from './storyLaunch';

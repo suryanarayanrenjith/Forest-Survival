@@ -90,13 +90,19 @@ export type Anchor =
   | { k: 'start'; d: number; b: number }
   | { k: 'from'; id: string; d: number; b: number }
   | { k: 'point'; id: string }
-  | { k: 'spire'; d?: number; b?: number }
+  /**
+   * The feed junction of a relay mast — where its power line crosses the
+   * field line, on the player's side, so the cut is made from OUTSIDE the
+   * field. `id` = a mast this chapter raised (`{ t: 'spire' }`); otherwise the
+   * nearest live mast.
+   */
+  | { k: 'spire'; id?: string; d?: number; b?: number }
   | { k: 'jeep' }
   | { k: 'here' }
   /** The nearest unlooted scavenger site (falls back to polar from the last point). */
   | { k: 'site'; d?: number; b?: number }
-  /** Just outside the nearest relay mast's field, on the player's side (scan it without cooking). */
-  | { k: 'spireEdge' };
+  /** Just outside a relay mast's field, on the player's side (scan it without cooking). `id` as for 'spire'. */
+  | { k: 'spireEdge'; id?: string };
 
 /** A continuous trickle of robots while an objective is live. */
 export interface Trickle {
@@ -224,6 +230,13 @@ export type Beat =
    * is active leaves with the second team.
    */
   | { t: 'choice'; id: string; prompt: string; who: Speaker | Speaker[]; options: ChoiceOption[]; team?: { pick: number }; when?: Cond }
+  /**
+   * A relay mast the story needs at `at` (an existing live mast within
+   * ~110 units is adopted instead). Referenced by `{ k: 'spire', id }` and
+   * `{ k: 'spireEdge', id }`. Raise masts BEFORE the objectives near them so
+   * their points are resolved clear of the new field.
+   */
+  | { t: 'spire'; at: Anchor; id: string; when?: Cond }
   /** Rocket-grade blasts walking across a point (scripted demolition). */
   | { t: 'boom'; at: Anchor; n: number; when?: Cond }
   | { t: 'set'; effects: Effects; when?: Cond }
@@ -294,5 +307,14 @@ export interface Chapter {
   recap: RecapLine[];
   /** Dossier entries unlocked by finishing it — the mystery, explained as you uncover it. */
   intel: Intel[];
+  /**
+   * Squad talk for the quiet stretches (a drive, a trek, a lull). Each entry
+   * is a short exchange played ONCE, in order, when an objective is live, no
+   * robot is near and the radio has been quiet a while. An exchange whose
+   * first line nobody present can voice is skipped; a reply is never voiced
+   * by whoever said the line before it. Must make sense at ANY point of the
+   * chapter (no spoilers of its own beats).
+   */
+  chatter?: Line[][];
   beats: Beat[];
 }

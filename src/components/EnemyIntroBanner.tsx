@@ -1,5 +1,6 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { AnimatePresence, m } from 'motion/react';
+import { useLaneSlot, LANE_TRANSITION } from './hudLane';
 import { Skull, Wind, Shield, Crown, Crosshair, Radio, Zap, Radiation, type LucideIcon } from 'lucide-react';
 
 /** Payload describing a newly-unlocked tutorial enemy. Mirrors the `EnemyIntro`
@@ -42,6 +43,11 @@ const ICONS: Record<EnemyIntroData['icon'], LucideIcon> = {
  * keyed by `intro.id` inside AnimatePresence, so every swap plays a real exit.
  */
 const EnemyIntroBanner = ({ intro, onDone, lowered = false }: EnemyIntroBannerProps) => {
+  // Its own slot in the top lane (under the big banner), so a weapon unlock
+  // or a story objective banner and a threat card never paint over each
+  // other. The tutorial keeps its fixed spot under the step card.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const laneTop = useLaneSlot('top', 'threat', rootRef, !lowered);
   useEffect(() => {
     if (!intro) return;
     const timer = setTimeout(onDone, 5200);
@@ -58,7 +64,11 @@ const EnemyIntroBanner = ({ intro, onDone, lowered = false }: EnemyIntroBannerPr
   const shapeInner = '13px 3px';
 
   return (
-    <div className={`pointer-events-none fixed inset-x-0 ${lowered ? 'top-[23.5rem]' : 'top-44'} z-[55] flex justify-center px-4`}>
+    <div
+      ref={rootRef}
+      className={`pointer-events-none fixed inset-x-0 ${lowered ? 'top-[23.5rem]' : ''} z-[55] flex justify-center px-4`}
+      style={lowered ? undefined : { top: laneTop, transition: LANE_TRANSITION }}
+    >
       <AnimatePresence mode="wait">
         {intro && (
           <m.div

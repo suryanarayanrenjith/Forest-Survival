@@ -11,12 +11,24 @@
  *   BRAIN    Every few hundred ms each Warden re-reads the fight and picks a
  *            spot: cover beside a trunk or rock with a clear line to its
  *            target, at its weapon's preferred range, out of YOUR line of
- *            fire, spread for crossfire. No robots → they fall into a loose
- *            formation behind your direction of travel (never through you).
- *   GUNPLAY  Real magazines and reloads (kneeling, "Reloading!"), aim that has
- *            to swing onto a target, no shooting through the player, backing
- *            off from a robot in their face. Accuracy, reaction and target
- *            sense grow from Chapter 1 rookies to Chapter 12 veterans.
+ *            fire, spread for crossfire, never inside a relay field. Taking
+ *            fire sends them to cover; a target they can't see makes them
+ *            move for a shot. Targets are shared out (two Wardens don't pour
+ *            fire into one robot while another walks up), and anything closing
+ *            on YOU jumps the queue. No robots → a loose, drifting formation
+ *            behind your direction of travel; stop, and they post up round
+ *            you, kneeling at cover and watching their own arc.
+ *   GUNPLAY  Real rounds (SquadBallistics): every shot flies from the muzzle
+ *            and hits whatever it meets first — robot, tree or ground. Aim is
+ *            a model, not a dice roll: lead on a moving target, an aim that
+ *            settles the longer they hold it, recoil bloom through a burst,
+ *            worse on the move, better kneeling. Real magazines and reloads
+ *            (the avatar strips and seats the mag), recoil kick, no shooting
+ *            through the player. Accuracy, reaction, lead and target sense
+ *            grow from Chapter 1 rookies to Chapter 12 veterans.
+ *   VOICE    Call-outs come from what they actually see: "Tank, left side!",
+ *            "Behind us!", kill confirms, "Clear." when it's over — one voice
+ *            at a time, never a chorus.
  *   HEALTH   Robots hunt them with every attack they have (App registers each
  *            Warden as an ally stand-in). Hurt Wardens flinch, bleed (rig
  *            wounds), call it in and fall back; VOS patches people up. At zero
@@ -79,11 +91,18 @@ export interface SquadHost {
   groundY(x: number, z: number): number;
   obstacles(x: number, z: number, r: number): JeepObstacle[];
   enemies(): readonly Enemy[];
+  /** A robot type's body scale (aim at the chest of what you see). */
+  enemyScale(e: Enemy): number;
+  /** The muzzle flash + report of one trigger pull (once per shot, not per pellet). */
+  report(from: THREE.Vector3, weapon: string, heavy: boolean): void;
   /**
-   * A squad shot: tracer, flash, sound, and on a hit the ally-damage path.
-   * `aggro` = this Warden's stand-in — the robot hit turns on them.
+   * One real round from `from` along unit `dir` (SquadBallistics) — it hits
+   * what it meets first. `aggro` = this Warden's stand-in: a robot it hits may
+   * turn on them. App calls `noteHit` back when it strikes a robot.
    */
-  fire(from: THREE.Vector3, target: Enemy, damage: number, hit: boolean, heavy: boolean, aggro: Enemy | null): void;
+  round(from: THREE.Vector3, dir: THREE.Vector3, weapon: string, damage: number, heavy: boolean, aggro: Enemy | null, shooter: ClassId): void;
+  /** Push (x, z) out of every live relay field into `out`; true when it moved. */
+  safe(x: number, z: number, out: { x: number; z: number }): boolean;
   /** A short call-out on the radio card (dropped when the comms are busy). */
   bark(who: ClassId, text: string): void;
   sound(name: string, x: number, y: number, z: number, volume: number, rate?: number): void;
@@ -100,18 +119,29 @@ export interface SquadOptions {
   arsenal: readonly string[];
 }
 
-interface WeaponStats { range: number; cadence: number; damage: number; accuracy: number; burst: number; mag: number; reload: number; pref: number }
+/**
+ * `spread` scales the aim error (lower = a steadier gun), `recoil` is the
+ * bloom one shot adds (rad, decays), `kick` the avatar's recoil, `pellets`
+ * rounds per trigger pull (shotgun).
+ */
+interface WeaponStats {
+  range: number; cadence: number; damage: number; spread: number; recoil: number; kick: number;
+  burst: number; mag: number; reload: number; pref: number; pellets?: number;
+}
 /** Veteran (skill 1) numbers; lower skill scales them down. `pref` = preferred engagement distance. */
 const WEAPON: Record<string, WeaponStats> = {
-  rifle: { range: 62, cadence: 0.34, damage: 13, accuracy: 0.8, burst: 4, mag: 30, reload: 2.0, pref: 30 },
-  smg: { range: 40, cadence: 0.16, damage: 7, accuracy: 0.72, burst: 7, mag: 32, reload: 1.8, pref: 20 },
-  shotgun: { range: 22, cadence: 0.95, damage: 34, accuracy: 0.9, burst: 1, mag: 6, reload: 2.6, pref: 13 },
-  sniper: { range: 95, cadence: 1.7, damage: 62, accuracy: 0.92, burst: 1, mag: 5, reload: 2.8, pref: 48 },
-  minigun: { range: 46, cadence: 0.1, damage: 5, accuracy: 0.66, burst: 14, mag: 100, reload: 4.0, pref: 24 },
-  pistol: { range: 36, cadence: 0.48, damage: 10, accuracy: 0.78, burst: 3, mag: 12, reload: 1.4, pref: 18 },
-  launcher: { range: 60, cadence: 2.4, damage: 70, accuracy: 0.85, burst: 1, mag: 1, reload: 2.5, pref: 34 },
+  rifle: { range: 62, cadence: 0.34, damage: 13, spread: 0.85, recoil: 0.006, kick: 0.55, burst: 4, mag: 30, reload: 2.0, pref: 30 },
+  smg: { range: 40, cadence: 0.16, damage: 7, spread: 1.1, recoil: 0.008, kick: 0.4, burst: 7, mag: 32, reload: 1.8, pref: 20 },
+  shotgun: { range: 22, cadence: 0.95, damage: 34, spread: 1.0, recoil: 0.02, kick: 1.0, burst: 1, mag: 6, reload: 2.6, pref: 13, pellets: 6 },
+  sniper: { range: 95, cadence: 1.7, damage: 62, spread: 0.45, recoil: 0.03, kick: 1.0, burst: 1, mag: 5, reload: 2.8, pref: 48 },
+  minigun: { range: 46, cadence: 0.1, damage: 5, spread: 1.3, recoil: 0.003, kick: 0.35, burst: 14, mag: 100, reload: 4.0, pref: 24 },
+  pistol: { range: 36, cadence: 0.48, damage: 10, spread: 1.0, recoil: 0.012, kick: 0.45, burst: 3, mag: 12, reload: 1.4, pref: 18 },
 };
-const MOUNTED_GUN: WeaponStats = { range: 72, cadence: 0.11, damage: 9, accuracy: 0.74, burst: 12, mag: 200, reload: 3, pref: 30 };
+const MOUNTED_GUN: WeaponStats = { range: 72, cadence: 0.11, damage: 9, spread: 1.15, recoil: 0.004, kick: 0, burst: 12, mag: 200, reload: 3, pref: 30 };
+/** Muzzle velocity per gun (units / s) — the lead a veteran puts on a mover (matches SquadBallistics). */
+const ROUND_SPEED: Record<string, number> = { pistol: 135, smg: 150, rifle: 185, shotgun: 125, sniper: 310, minigun: 175, mounted: 190 };
+/** Cone of a shotgun's pellets (rad). */
+const PELLET_CONE = 0.055;
 /** Each Warden's signature power, as a squadmate uses it (cooldown s, active s, colour, HUD tag). */
 const ABILITY: Record<ClassId, { cd: number; dur: number; color: number; tag: string }> = {
   ranger: { cd: 5, dur: 0, color: 0x22d3ee, tag: 'DASH' },
@@ -125,6 +155,11 @@ const ABILITY: Record<ClassId, { cd: number; dur: number; color: number; tag: st
 };
 /** Robots a Bulwark taunts / a grudge lasts (matches App's ALLY_AGGRO_MS). */
 const TAUNT_MS = 4500;
+/** What the squad calls each robot when they spot it (grunts get no name). */
+const CALL_NAME: Record<string, string> = {
+  ranged: 'Sniper', tank: 'Tank', boss: 'Big one', leaper: 'Leaper', howler: 'Howler',
+  bulwark: 'Shield', splitter: 'Splitter', revenant: 'Revenant', fast: 'Runners',
+};
 
 /** What a Warden reaches for when their signature gun isn't unlocked yet. */
 const FALLBACK = ['rifle', 'smg', 'shotgun', 'pistol'];
@@ -202,6 +237,27 @@ interface Mate {
   strafeT: number;
   strafeX: number; strafeZ: number;
   reviveWho: Mate | null;
+  // Movement (steered, not teleported to a speed)
+  vx: number; vz: number;
+  /** Personal drift of their follow slot (deg / units) so the formation breathes. */
+  seed: number;
+  // Aim
+  /** Seconds the gun has been held on the current target (the aim settles). */
+  aimHold: number;
+  /** Recoil bloom (rad), decays between shots. */
+  bloom: number;
+  /** The target's tracked ground velocity (lead). */
+  tvx: number; tvz: number;
+  lastTX: number; lastTZ: number;
+  lastT: Enemy | null;
+  /** Line-of-sight re-check clock + how long they've had no shot. */
+  losT: number;
+  noLosT: number;
+  /** Seconds of "I'm being shot at" left — they want cover. */
+  suppress: number;
+  // Idle
+  scanT: number;
+  scanYaw: number;
   // Barks
   barkT: number;
   // Signature ability
@@ -224,6 +280,19 @@ const _from = new THREE.Vector3();
 const _a = new THREE.Vector3();
 const _b = new THREE.Vector3();
 const _c = new THREE.Vector3();
+const _aim = new THREE.Vector3();
+const _dir = new THREE.Vector3();
+const _right = new THREE.Vector3();
+const _upv = new THREE.Vector3();
+const _pel = new THREE.Vector3();
+const _UP = new THREE.Vector3(0, 1, 0);
+const _safe = { x: 0, z: 0 };
+const _steer = { x: 0, z: 0 };
+/** A normal deviate (Box–Muller) — aim error is a bell curve, not a flat box. */
+const gauss = (): number => {
+  const u = 1 - Math.random(), v = Math.random();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+};
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const smooth = (t: number) => t * t * (3 - 2 * t);
 const clamp01 = (t: number) => (t < 0 ? 0 : t > 1 ? 1 : t);
@@ -247,8 +316,6 @@ export class StoryCompanions {
   private ax: number;
   private az: number;
   // Skill-derived combat tuning (fixed for the chapter).
-  private readonly accMult: number;
-  private readonly falloff: number;
   private readonly reaction: number;
   private readonly settle: number;
   private readonly cadenceMult: number;
@@ -273,8 +340,6 @@ export class StoryCompanions {
     this.bleed = BLEED[difficulty] ?? BLEED.medium;
     const s = this.skill = THREE.MathUtils.clamp(opts.skill, 0, 1);
     this.arsenal = new Set(opts.arsenal);
-    this.accMult = lerp(0.42, 1.06, s);          // Ch1 pistol ≈ 30 % → Ch12 rifle ≈ 80 %
-    this.falloff = lerp(0.5, 0.12, s);
     this.reaction = lerp(1.05, 0.25, s);
     this.settle = lerp(0.75, 0.12, s);
     this.cadenceMult = lerp(1.4, 1.0, s);
@@ -347,6 +412,7 @@ export class StoryCompanions {
         const a = this.formHd + Math.PI + (Math.random() - 0.5) * 0.9;
         spot = this.clearAround(h.player.x + Math.sin(a) * 16, h.player.z + Math.cos(a) * 16);
       }
+      if (h.safe(spot.x, spot.z, _safe)) spot = { x: _safe.x, z: _safe.z };
       const rid = `story-${id}`;
       const weapon = this.weaponFor(id);
       h.rpm.addOrUpdatePlayer(this.data(rid, id, CAST[id].callsign, spot.x, spot.z, 0, weapon), [rid]);
@@ -362,6 +428,9 @@ export class StoryCompanions {
         mode: 'follow', spot: null, decideT: Math.random() * 0.4, target: null, hasLos: true, retargetT: Math.random() * 0.3,
         fireT: 0.6 + Math.random(), shotsLeft: 0, restT: 0, mag: (WEAPON[weapon] ?? WEAPON.pistol).mag, reloadT: 0,
         crouch: false, strafeT: 1 + Math.random() * 2, strafeX: 0, strafeZ: 0, reviveWho: null,
+        vx: 0, vz: 0, seed: Math.random() * 100,
+        aimHold: 0, bloom: 0, tvx: 0, tvz: 0, lastTX: 0, lastTZ: 0, lastT: null, losT: 0, noLosT: 0, suppress: 0,
+        scanT: 1 + Math.random() * 2, scanYaw: 0,
         barkT: 0, proxy, slot, board: null,
         abilityCd: 4 + Math.random() * 5, abilityT: 0, abilityFlash: 0, dash: null, charge: null, cloaked: false,
       });
@@ -407,6 +476,17 @@ export class StoryCompanions {
     this.host.sound('hit', m.x, m.y + 3, m.z, 0.4, 0.75 + Math.random() * 0.15);
     if (m.hp <= 0) { this.knockDown(m); return; }
     if (m.hp < MATE_HP * 0.5) this.say(m, m.hp < MATE_HP * 0.3 ? ['I’m hit bad — falling back!', 'Need cover — I’m bleeding!'] : ['I’m hit!', 'Taking fire!', 'They’re on me!'], 7);
+    // Pinned: they want cover, and (with a little experience) they turn on whoever did it.
+    m.suppress = 1.6;
+    if (this.skill >= 0.15 && m.reloadT <= 0) {
+      let shooter: Enemy | null = null;
+      let bd = 26 * 26;
+      for (const e of this.liveThreats()) {
+        const d = (e.mesh.position.x - from.x) ** 2 + (e.mesh.position.z - from.z) ** 2;
+        if (d < bd) { bd = d; shooter = e; }
+      }
+      if (shooter && shooter !== m.target) { m.target = shooter; m.aimHold = 0; m.retargetT = this.reaction; m.losT = 0; }
+    }
     m.decideT = Math.min(m.decideT, 0.1); // re-think now
   }
 
@@ -463,8 +543,10 @@ export class StoryCompanions {
     m.target = null;
     m.crouch = false;
     m.reloadT = 0;
+    m.vx = 0; m.vz = 0;
     m.proxy.dead = true;
     for (const o of this.mates) if (o.reviveWho === m) { o.reviveWho = null; o.reviveProg = 0; }
+    this.host.rpm.setReload(m.rid, 0);
     this.host.rpm.setCrouch(m.rid, false);
     this.host.rpm.setDowned(m.rid, true);
     this.host.rpm.setVitals(m.rid, 0, MATE_HP);
@@ -524,6 +606,10 @@ export class StoryCompanions {
     m.mode = 'board';
     m.target = null;
     m.crouch = false;
+    m.vx = 0; m.vz = 0;
+    // A half-finished mag change is finished in the seat.
+    if (m.reloadT > 0) { m.reloadT = 0; m.mag = (WEAPON[m.weapon] ?? WEAPON.pistol).mag; }
+    this.host.rpm.setReload(m.rid, 0);
     this.host.rpm.setCrouch(m.rid, false);
     m.board = { seat, phase: instant || far ? 'done' : 'run', t: 0, fx: m.x, fy: m.y, fz: m.z };
     m.proxy.dead = true;
@@ -588,11 +674,13 @@ export class StoryCompanions {
     }
     this.separate(jeep);
     this.supportAndRevive(dt, live);
+    this.countEngaged();
     for (const m of this.mates) {
       if (m.mode === 'board' || m.mode === 'seat' || m.mode === 'alight') continue;
       this.combat(m, dt, live);
       this.pose(m);
     }
+    if (live) this.callouts(dt);
     // Seated gunner on the roll-bar gun.
     if (jeep && h.inJeep() && live) {
       for (let i = 0; i < this.mates.length; i++) {
@@ -609,9 +697,128 @@ export class StoryCompanions {
       const vx = (px - this.lastPX) / dt, vz = (pz - this.lastPZ) / dt;
       const sp = Math.hypot(vx, vz);
       if (sp > 3 && sp < 220) this.formHd += shortAngle(Math.atan2(vx, vz) - this.formHd) * Math.min(1, dt * 2.2);
+      // How long the player has been standing still (the squad posts up).
+      this.stillT = sp < 1.5 ? this.stillT + dt : 0;
     }
     this.lastPX = px;
     this.lastPZ = pz;
+  }
+  private stillT = 0;
+
+  // ── Squad voice: call-outs from what they actually see, one voice at a time ──
+  private callT = 0;
+  private hadThreats = false;
+  private clearT = 0;
+  /** Rounds the squad had fired when the current contact began, and when "Clear." was last called. */
+  private fightShots = 0;
+  private lastClear = -99;
+  private readonly seen = new Set<Enemy>();
+  private seenSweepT = 0;
+
+  /** A squad-wide line (the nearest suitable Warden says it). */
+  private callout(lines: string[], gap: number, near?: { x: number; z: number }): boolean {
+    if (this.time < this.callT) return false;
+    let who: Mate | null = null;
+    let bd = Infinity;
+    for (const m of this.mates) {
+      if (m.downed || m.mode === 'board' || m.mode === 'alight' || m.cloaked || this.time < m.barkT) continue;
+      const d = near ? (m.x - near.x) ** 2 + (m.z - near.z) ** 2 : Math.random();
+      if (d < bd) { bd = d; who = m; }
+    }
+    if (!who) return false;
+    this.callT = this.time + gap + Math.random() * gap * 0.4;
+    who.barkT = this.time + 3;
+    this.host.bark(who.id, pick(lines));
+    return true;
+  }
+
+  /** Where a robot is relative to the player's facing ("front", "left", "behind us"). */
+  private bearingWord(x: number, z: number): 'front' | 'left' | 'right' | 'behind' {
+    const h = this.host;
+    const a = shortAngle(Math.atan2(x - h.player.x, z - h.player.z) - h.playerHeading());
+    if (Math.abs(a) < 0.75) return 'front';
+    if (Math.abs(a) > 2.35) return 'behind';
+    // forward = (sin h, cos h); the camera's right is (−cos h, sin h) = bearing h − π/2,
+    // so a positive offset is on the player's LEFT.
+    return a > 0 ? 'left' : 'right';
+  }
+
+  private callouts(dt: number): void {
+    const threats = this.liveThreats();
+    // Forget the dead (pooled robots come back as new ones).
+    this.seenSweepT -= dt;
+    if (this.seenSweepT <= 0) {
+      this.seenSweepT = 1;
+      for (const e of this.seen) if (e.dead || e.health <= 0 || e.hijacked) this.seen.delete(e);
+    }
+    if (threats.length > 0) {
+      if (!this.hadThreats) this.fightShots = this.shots;
+      this.hadThreats = true;
+      this.clearT = 0;
+      // First sight of a robot within 55 u: name it and say where it is.
+      for (const e of threats) {
+        if (this.seen.has(e)) continue;
+        const p = e.mesh.position;
+        if ((p.x - this.host.player.x) ** 2 + (p.z - this.host.player.z) ** 2 > 55 * 55) continue;
+        this.seen.add(e);
+        if (this.time < this.callT) continue;
+        const where = this.bearingWord(p.x, p.z);
+        const kind = CALL_NAME[e.type as string] ?? '';
+        const big = e.type === 'tank' || e.type === 'boss' || e.isMiniBoss === true;
+        if (!kind && !big && Math.random() < 0.45) continue; // not every grunt gets a call
+        const lines = where === 'behind'
+          ? [kind ? `${kind} — behind us!` : 'Behind us!', kind ? `${kind}, six o’clock!` : 'Contact, six o’clock!']
+          : where === 'front'
+            ? [kind ? `${kind}, dead ahead!` : 'Contact front!', kind ? `${kind} up front!` : 'Robots ahead!']
+            : [kind ? `${kind}, ${where} side!` : `Contact ${where}!`, kind ? `${kind} on the ${where}!` : `Movement on the ${where}!`];
+        this.callout(lines, big || kind ? 3.5 : 5, p);
+      }
+      // A robot on top of the player: whoever is free shouts it.
+      for (const e of threats) {
+        const p = e.mesh.position;
+        if ((p.x - this.host.player.x) ** 2 + (p.z - this.host.player.z) ** 2 > 6.5 * 6.5) continue;
+        const where = this.bearingWord(p.x, p.z);
+        if (where === 'behind') this.callout(['Behind you, {lead}!', 'On your six!', 'Turn around — it’s on you!'], 6, p);
+        else this.callout(['It’s right on you, {lead}!', 'Close one — on you!'], 7, p);
+        break;
+      }
+    } else if (this.hadThreats) {
+      // Quiet for a moment: someone calls it.
+      // Only after a real fight (the squad actually shot), and not after every
+      // trickle batch — a "Clear." every few seconds is noise, not a squad.
+      this.clearT += dt;
+      if (this.clearT > 2.2) {
+        this.hadThreats = false;
+        if (this.shots - this.fightShots >= 4 && this.time - this.lastClear > 25) {
+          this.lastClear = this.time;
+          this.callT = Math.min(this.callT, this.time);
+          this.callout(['Clear.', 'Area clear.', 'That’s the last of them.', 'Clear — for now.', 'Nothing moving. Clear.'], 4);
+        }
+      }
+    }
+  }
+
+  /** App: one of this Warden's rounds struck a robot (and maybe killed it). */
+  noteHit(shooter: string, killed: boolean): void {
+    this.hits++;
+    if (!killed) return;
+    const m = this.mates.find((x) => x.id === shooter);
+    if (!m || this.liveThreats().length === 0) return; // the last kill gets "Clear." instead
+    if (Math.random() < 0.4 && this.time >= m.barkT && this.time >= this.callT) {
+      this.callT = this.time + 3;
+      m.barkT = this.time + 4;
+      this.host.bark(m.id, pick(['Got one.', 'Scratch one!', 'Target down.', 'That’s one less.', 'Down it goes.', 'Dropped it.']));
+    }
+  }
+
+  /** How many Wardens are on each robot (fire is shared out — see pickTarget). */
+  private readonly engaged = new Map<Enemy, number>();
+  private countEngaged(): void {
+    this.engaged.clear();
+    for (const m of this.mates) {
+      if (!m.target || m.downed) continue;
+      this.engaged.set(m.target, (this.engaged.get(m.target) ?? 0) + 1);
+    }
   }
 
   // ── Self (the player's body in third-person shots) ─────────────────────────
@@ -858,13 +1065,17 @@ export class StoryCompanions {
     if (m.reviveWho) { m.mode = 'revive'; return; }
     if (threats.length === 0) {
       m.mode = 'follow';
-      m.spot = null;
-      if (m.crouch) { m.crouch = false; this.host.rpm.setCrouch(m.rid, false); }
+      // The player has stopped: post up round them — a spot with cover and a
+      // view of this Warden's own arc, instead of standing in a queue.
+      if (this.stillT > 2.5 && !this.host.inJeep()) {
+        if (!m.spot || !m.spot.cover || Math.hypot(m.spot.x - this.host.player.x, m.spot.z - this.host.player.z) > 18) m.spot = this.postSpot(i);
+      } else m.spot = null;
       return;
     }
     // Weapon range target.
     const w = WEAPON[m.weapon] ?? WEAPON.pistol;
-    m.target = this.pickTarget(m, threats, w.range * this.rangeMult) ?? m.target;
+    const next = this.pickTarget(m, threats, w.range * this.rangeMult);
+    if (next && next !== m.target) { m.target = next; m.aimHold = 0; m.losT = 0; }
     if (m.hp < MATE_HP * 0.3) {
       // Badly hurt: fall back toward the player, away from the nearest robot.
       m.mode = 'fallback';
@@ -919,6 +1130,10 @@ export class StoryCompanions {
       nCover++;
     }
     const pref = Math.min(w.pref, w.range * this.rangeMult * 0.85);
+    // Being shot at: cover is worth far more, and a longer dash to reach it.
+    const pinned = m.suppress > 0;
+    // No shot for a while: a spot with a line beats staying put.
+    const blind = m.noLosT > 1.2;
     let best = cands[0];
     let bestS = -Infinity;
     for (const c of cands) {
@@ -926,6 +1141,8 @@ export class StoryCompanions {
       if (dAnchor > ZONE_R) continue;
       const dPlayer = Math.hypot(c.x - px, c.z - pz);
       if (dPlayer < PERSONAL + 1.5) continue;
+      // Never inside a relay field.
+      if (this.host.safe(c.x, c.z, _safe)) continue;
       let s = 0;
       // Spread from squadmates (their chosen spots, or where they stand).
       for (const o of this.mates) {
@@ -942,9 +1159,9 @@ export class StoryCompanions {
         const d = Math.hypot(c.x - e.mesh.position.x, c.z - e.mesh.position.z);
         if (d < 9) s -= (9 - d) * 4;
       }
-      if (c.cover) s += 10 + 8 * this.skill;
-      if (!this.clearLine(props, c.x, c.z, tx, tz)) s -= 28;
-      s -= Math.hypot(c.x - m.x, c.z - m.z) * 0.32;
+      if (c.cover) s += (10 + 8 * this.skill) * (pinned ? 2.2 : 1);
+      if (!this.clearLine(props, c.x, c.z, tx, tz)) s -= blind ? 60 : 28;
+      s -= Math.hypot(c.x - m.x, c.z - m.z) * (pinned ? 0.18 : 0.32);
       // Never in the player's line of fire.
       const rx = c.x - px, rz = c.z - pz;
       const along = rx * fx + rz * fz;
@@ -953,13 +1170,48 @@ export class StoryCompanions {
       // Crossfire: veterans spread off the player's axis to the target.
       const ang = Math.abs(shortAngle(Math.atan2(c.x - tx, c.z - tz) - Math.atan2(px - tx, pz - tz)));
       s += Math.sin(Math.min(ang, Math.PI / 2)) * 7 * this.skill;
-      // Stability: don't twitch between equal spots.
-      if (m.spot && Math.hypot(c.x - m.spot.x, c.z - m.spot.z) < 2.5) s += 5;
+      // Stability: don't twitch between equal spots (unless there's no shot from here).
+      if (!blind && m.spot && Math.hypot(c.x - m.spot.x, c.z - m.spot.z) < 2.5) s += 5;
       if (s > bestS) { bestS = s; best = c; }
+    }
+    if (blind && Math.hypot(best.x - m.x, best.z - m.z) > 4) {
+      m.noLosT = 0;
+      this.say(m, ['No shot from here — moving.', 'Can’t see it. Repositioning.', 'Shifting for a line.'], 12);
     }
     return { x: best.x, z: best.z, cover: best.cover };
   }
   private cands: { x: number; z: number; cover: boolean }[] = [];
+
+  /**
+   * The player has stopped and nothing is shooting: a perimeter spot in this
+   * Warden's own arc (front-left / front-right / rear) beside cover if there is
+   * any, out of every relay field.
+   */
+  private postSpot(i: number): { x: number; z: number; cover: boolean } {
+    const h = this.host;
+    const px = h.player.x, pz = h.player.z;
+    const arc = [0.85, -0.85, Math.PI][i % 3] + (i >= 3 ? 0.5 : 0);
+    const a = this.formHd - arc;
+    const ix = px + Math.sin(a) * 11, iz = pz + Math.cos(a) * 11;
+    let best: { x: number; z: number; cover: boolean } = { x: ix, z: iz, cover: false };
+    let bd = Infinity;
+    const props = h.obstacles(ix, iz, 7);
+    for (let k = 0; k < props.length; k++) {
+      const o = props[k];
+      if (!o.collidable || o.type === 'bush' || o.type === 'water' || o.radius < 0.7 || o.radius > 4) continue;
+      // Kneel on the player's side of it, looking out past it.
+      const dx = o.x - px, dz = o.z - pz;
+      const d = Math.hypot(dx, dz) || 1;
+      const cx = o.x - (dx / d) * (o.radius + 1.6), cz = o.z - (dz / d) * (o.radius + 1.6);
+      const dp = Math.hypot(cx - px, cz - pz);
+      if (dp < PERSONAL + 1.5 || dp > 17) continue;
+      if (h.safe(cx, cz, _safe)) continue;
+      const score = Math.hypot(cx - ix, cz - iz);
+      if (score < bd) { bd = score; best = { x: cx, z: cz, cover: true }; }
+    }
+    if (!best.cover && h.safe(best.x, best.z, _safe)) { best.x = _safe.x; best.z = _safe.z; }
+    return best;
+  }
 
   /** Ground-plane line of sight against trunks and rocks. */
   private clearLine(props: JeepObstacle[], ax: number, az: number, bx: number, bz: number): boolean {
@@ -982,21 +1234,26 @@ export class StoryCompanions {
   private move(m: Mate, i: number, dt: number, live: boolean): void {
     const h = this.host;
     const px = h.player.x, pz = h.player.z;
-    if (m.dash) { this.dashStep(m, dt); return; }
+    if (m.dash) { this.dashStep(m, dt); m.vx = 0; m.vz = 0; return; }
     let tx: number, tz: number;
     let speed: number;
-    if (m.mode === 'follow' || !live) {
+    // Posted up round a stopped player (see think / postSpot).
+    const posted = m.mode === 'follow' && live && !!m.spot && this.stillT > 2.5;
+    if ((m.mode === 'follow' || !live) && !posted) {
       const [bDeg, dist] = SLOTS[m.slot];
-      const a = this.formHd - (bDeg * Math.PI) / 180;
-      tx = px + Math.sin(a) * dist;
-      tz = pz + Math.cos(a) * dist;
+      // The formation breathes: each Warden drifts a little inside their slot.
+      const a = this.formHd - (bDeg * Math.PI) / 180 + Math.sin(this.time * 0.13 + m.seed) * 0.21;
+      const dd = dist + Math.sin(this.time * 0.09 + m.seed * 1.7) * 1.6;
+      tx = px + Math.sin(a) * dd;
+      tz = pz + Math.cos(a) * dd;
       const rx = m.x - px, rz = m.z - pz;
       const r = Math.hypot(rx, rz);
       if (r > 85) {
         // Left far behind (the Mule drove off, a long sprint): catch up out of sight.
         const back = this.formHd + Math.PI + (Math.random() - 0.5) * 0.8;
         const spot = this.clearAround(px + Math.sin(back) * 18, pz + Math.cos(back) * 18);
-        m.x = spot.x; m.z = spot.z;
+        if (h.safe(spot.x, spot.z, _safe)) { spot.x = _safe.x; spot.z = _safe.z; }
+        m.x = spot.x; m.z = spot.z; m.vx = 0; m.vz = 0;
         return;
       }
       // The slot is on the far side of the player: walk AROUND them.
@@ -1009,6 +1266,9 @@ export class StoryCompanions {
       }
       const d = Math.hypot(tx - m.x, tz - m.z);
       speed = d > 30 ? SPRINT : d > 7 ? RUN : WALK;
+    } else if (posted) {
+      tx = m.spot!.x; tz = m.spot!.z;
+      speed = Math.hypot(tx - m.x, tz - m.z) > 12 ? RUN : WALK;
     } else if (m.mode === 'revive' && m.reviveWho) {
       const v = m.reviveWho;
       tx = v.x + Math.sin(i * 2.1) * 2.6;
@@ -1042,30 +1302,109 @@ export class StoryCompanions {
     } else {
       tx = m.x; tz = m.z; speed = 0;
     }
+    // Standing in the player's line of fire: get out of it (sideways, the way they already lean).
+    if (live && m.mode !== 'revive' && !h.inJeep()) {
+      const hd = h.playerHeading();
+      const fx = Math.sin(hd), fz = Math.cos(hd);
+      const rx = m.x - px, rz = m.z - pz;
+      const along = rx * fx + rz * fz;
+      const lat = rx * fz - rz * fx; // along (fz, −fx)
+      if (along > 2 && along < 50 && Math.abs(lat) < 2.4 + along * 0.05) {
+        const side = lat >= 0 ? 1 : -1;
+        tx = m.x + fz * side * 5;
+        tz = m.z - fx * side * 5;
+        speed = Math.max(speed, RUN);
+        if (this.liveThreats().length > 0) this.say(m, ['Out of your line!', 'Moving — you’re clear.', 'Clear your shot!'], 16);
+      }
+    }
     // Keep inside the zone that follows the player.
     const zx = tx - px, zz = tz - pz;
     const zd = Math.hypot(zx, zz);
     if (m.mode !== 'revive' && zd > ZONE_R + 4) { tx = px + (zx / zd) * (ZONE_R + 4); tz = pz + (zz / zd) * (ZONE_R + 4); }
-    let dx = tx - m.x, dz = tz - m.z;
+    // Never walk into a relay field.
+    if (h.safe(tx, tz, _safe)) { tx = _safe.x; tz = _safe.z; }
+    const dx = tx - m.x, dz = tz - m.z;
     const d = Math.hypot(dx, dz);
-    const moving = d > 1.2;
-    if (moving) {
-      // Reloading or kneeling slows them to a walk; a stim does the opposite.
+    const goal = d > 1.2;
+    let wvx = 0, wvz = 0;
+    if (goal) {
+      // Reloading slows them to a walk; a stim does the opposite.
       if (m.reloadT > 0 && m.mode !== 'fallback') speed = Math.min(speed, WALK);
       if (m.id === 'scout' && m.abilityT > 0) speed *= 1.75;
-      const step = Math.min(d - 0.6, speed * dt);
-      dx /= d; dz /= d;
-      m.x += dx * step;
-      m.z += dz * step;
-      if (!m.target) m.yaw += shortAngle(Math.atan2(dx, dz) - m.yaw) * Math.min(1, dt * 8);
-      if (m.crouch) { m.crouch = false; h.rpm.setCrouch(m.rid, false); }
-    } else if (!m.target) {
-      m.yaw += shortAngle(this.formHd - m.yaw) * Math.min(1, dt * 3);
+      // Arrive: ease off over the last few units instead of slamming to a stop.
+      const want = Math.min(speed, Math.max(WALK * 0.45, (d - 0.6) * 2.4));
+      wvx = (dx / d) * want;
+      wvz = (dz / d) * want;
+      // Look ahead: bend round a trunk or rock in the way.
+      if (this.avoid(m, wvx, wvz, want)) { wvx = _steer.x; wvz = _steer.z; }
     }
-    // Kneel: in cover and fighting, reloading in position, or reviving.
-    const wantCrouch = !moving && ((m.mode === 'fight' && !!m.spot?.cover && m.weapon !== 'shotgun' && this.skill > 0.2) || m.reloadT > 0 || (m.mode === 'revive' && m.reviveProg > 0));
+    // Accelerate toward the wanted velocity (quicker to stop than to start).
+    const brake = !goal || wvx * m.vx + wvz * m.vz < 0;
+    const acc = (brake ? 75 : 46) * dt;
+    let ax = wvx - m.vx, az = wvz - m.vz;
+    const al = Math.hypot(ax, az);
+    if (al > acc) { ax *= acc / al; az *= acc / al; }
+    m.vx += ax; m.vz += az;
+    m.x += m.vx * dt;
+    m.z += m.vz * dt;
+    const sp = Math.hypot(m.vx, m.vz);
+    const moving = sp > 2.5;
+    if (!m.target) {
+      if (sp > 2) {
+        m.yaw += shortAngle(Math.atan2(m.vx, m.vz) - m.yaw) * Math.min(1, dt * 8);
+      } else {
+        // Idle: they watch their arc — sweeping the treeline, not staring at the player's back.
+        m.scanT -= dt;
+        if (m.scanT <= 0) {
+          m.scanT = 2.2 + Math.random() * 3;
+          const base = posted ? Math.atan2(m.x - px, m.z - pz) : this.formHd;
+          m.scanYaw = base + (Math.random() - 0.5) * (posted ? 1.6 : 1.1);
+        }
+        m.yaw += shortAngle(m.scanYaw - m.yaw) * Math.min(1, dt * 2.2);
+      }
+    }
+    if (moving && m.crouch) { m.crouch = false; h.rpm.setCrouch(m.rid, false); }
+    // Kneel: in cover and fighting, posted at cover, reloading in position, or reviving.
+    const wantCrouch = !moving && (
+      (m.mode === 'fight' && !!m.spot?.cover && m.weapon !== 'shotgun' && this.skill > 0.2)
+      || (posted && !!m.spot?.cover && this.skill > 0.3)
+      || m.reloadT > 0 || (m.mode === 'revive' && m.reviveProg > 0));
     if (wantCrouch !== m.crouch) { m.crouch = wantCrouch; h.rpm.setCrouch(m.rid, wantCrouch); }
     m.y = h.groundY(m.x, m.z);
+  }
+
+  /**
+   * Local steering: if a trunk or rock sits in the next few metres of the
+   * wanted path, bend the velocity round it (to the side away from its
+   * centre) — a curve round the tree instead of walking into it and being
+   * shoved out. Writes the new velocity into `_steer`.
+   */
+  private avoid(m: Mate, vx: number, vz: number, sp: number): boolean {
+    if (sp < 1e-3) return false;
+    const ux = vx / sp, uz = vz / sp;
+    const L = 4.5;
+    const near = this.host.obstacles(m.x + ux * L * 0.5, m.z + uz * L * 0.5, L * 0.5 + 4);
+    let hitAlong = Infinity, hitLat = 0, hitR = 0;
+    for (let k = 0; k < near.length; k++) {
+      const o = near[k];
+      if (!o.collidable || o.type === 'bush') continue;
+      const ox = o.x - m.x, oz = o.z - m.z;
+      const along = ox * ux + oz * uz;
+      if (along < 0 || along > L + o.radius) continue;
+      const lat = ox * uz - oz * ux;
+      if (Math.abs(lat) >= o.radius + 1.3) continue;
+      if (along < hitAlong) { hitAlong = along; hitLat = lat; hitR = o.radius; }
+    }
+    if (hitAlong === Infinity) return false;
+    const side = hitLat >= 0 ? -1 : 1;
+    const k = 1 - Math.min(1, hitAlong / (L + hitR));
+    let nx = ux * (1 - 0.7 * k) + uz * side * (0.45 + 0.6 * k);
+    let nz = uz * (1 - 0.7 * k) - ux * side * (0.45 + 0.6 * k);
+    const nl = Math.hypot(nx, nz) || 1;
+    nx /= nl; nz /= nl;
+    _steer.x = nx * sp;
+    _steer.z = nz * sp;
+    return true;
   }
 
   /** Squadmates apart, out of props and out of the player's personal space. */
@@ -1175,7 +1514,14 @@ export class StoryCompanions {
     }
   }
 
-  // ── Gunplay ────────────────────────────────────────────────────────────────
+  // ── Gunplay ──────────────────────────────────────────────────────────────
+  /**
+   * Who to shoot. Rookies: whatever is closest to them. Veterans: whatever is
+   * about to hurt the player, finishing damaged robots, sharing targets out so
+   * two guns aren't on one robot while another walks up — except that anything
+   * closing on the player, or a heavy, is everybody's business. A robot they
+   * can't see costs a lot; the one they're already on costs a little less.
+   */
   private pickTarget(m: Mate, threats: Enemy[], range: number): Enemy | null {
     const h = this.host;
     const s = this.skill;
@@ -1187,25 +1533,113 @@ export class StoryCompanions {
       const p = e.mesh.position;
       const dSelf2 = (p.x - m.x) ** 2 + (p.z - m.z) ** 2;
       if (dSelf2 >= range2) continue;
+      const dSelf = Math.sqrt(dSelf2);
       const dPlayer = Math.hypot(p.x - h.player.x, p.z - h.player.z);
       const hurt = e.maxHealth > 0 ? e.health / e.maxHealth : 1;
-      // Rookies: whatever is closest to them. Veterans: whatever is about to
-      // hurt the player (or is already on THEM), finishing damaged ones.
-      let cost = Math.sqrt(dSelf2) * (1 - s * 0.75) + dPlayer * s * 0.9 - (1 - hurt) * 10 * s;
+      const big = e.type === 'tank' || e.type === 'boss' || e.isMiniBoss === true;
+      let cost = dSelf * (1 - s * 0.6) + dPlayer * s * 0.7 - (1 - hurt) * 10 * s;
+      // Closing on the player: protect them (veterans much more than rookies).
+      if (dPlayer < 14) cost -= (14 - dPlayer) * (1.5 + 4 * s);
+      if (big) cost -= 4 * s;
+      // Shared out: another Warden is already on it.
+      const others = (this.engaged.get(e) ?? 0) - (m.target === e ? 1 : 0);
+      if (others > 0 && !big && dPlayer >= 14) cost += others * 9 * (0.4 + s);
       if (e.allyAggressor === m.proxy) cost -= 12;
+      if (e === m.target) cost -= 4;
+      // Can't see it from here (only checked for the few that are otherwise worth it).
+      if (cost < bestCost + 25 && !this.lineTo(m, p.x, p.z, dSelf)) cost += 25;
       if (cost < bestCost) { bestCost = cost; best = e; }
     }
     return best;
+  }
+
+  private lineTo(m: Mate, x: number, z: number, d: number): boolean {
+    return this.clearLine(this.host.obstacles((m.x + x) / 2, (m.z + z) / 2, d / 2 + 3), m.x, m.z, x, z);
+  }
+
+  /**
+   * Aim, then fire one REAL round (or a shotgun's pellets) along it. The aim
+   * point is the target's chest, led by its tracked velocity × the round's
+   * flight time × this Warden's lead skill; the error is a bell curve whose
+   * width depends on the gun, the shooter's skill, moving or kneeling, how
+   * long they've held the aim (it settles) and the recoil bloom of the burst.
+   */
+  private shoot(m: Mate, t: Enemy, w: WeaponStats, weaponKey: string, from: THREE.Vector3, moving: boolean, mult: number, heavy: boolean): void {
+    const h = this.host;
+    const s = this.skill;
+    const tp = t.mesh.position;
+    const sc = h.enemyScale(t);
+    _aim.set(tp.x, tp.y + 1.25 * sc, tp.z);
+    const dist = _aim.distanceTo(from);
+    const tof = dist / (ROUND_SPEED[weaponKey] ?? 180);
+    const lead = lerp(0.15, 0.95, s);
+    _aim.x += m.tvx * tof * lead;
+    _aim.z += m.tvz * tof * lead;
+    _dir.subVectors(_aim, from).normalize();
+    _right.crossVectors(_dir, _UP);
+    if (_right.lengthSq() < 1e-6) _right.set(1, 0, 0);
+    _right.normalize();
+    _upv.crossVectors(_right, _dir).normalize();
+    const settleT = lerp(0.9, 0.3, s);
+    const sigma = w.spread * lerp(0.07, 0.022, s)
+      * (moving ? 1.45 : 1) * (m.crouch ? 0.85 : 1)
+      * (1 + Math.exp(-m.aimHold / settleT))
+      + m.bloom;
+    const ex = gauss() * sigma, ey = gauss() * sigma * 0.75;
+    _dir.addScaledVector(_right, ex).addScaledVector(_upv, ey).normalize();
+    m.bloom = Math.min(0.08, m.bloom + w.recoil);
+    // A cloaked Warden's hits don't give her away.
+    const aggro = !m.cloaked && Math.random() < 0.35 ? m.proxy : null;
+    h.report(from, weaponKey, heavy);
+    const pellets = w.pellets ?? 1;
+    if (pellets === 1) {
+      h.round(from, _dir, weaponKey, w.damage * this.damageMult * mult, heavy, aggro, m.id);
+    } else {
+      const per = (w.damage * this.damageMult * mult * 1.1) / pellets;
+      for (let k = 0; k < pellets; k++) {
+        _pel.copy(_dir)
+          .addScaledVector(_right, gauss() * PELLET_CONE)
+          .addScaledVector(_upv, gauss() * PELLET_CONE * 0.7)
+          .normalize();
+        h.round(from, _pel, weaponKey, per, heavy, k === 0 ? aggro : null, m.id);
+      }
+    }
+    this.shots++;
+    if (w.kick > 0) h.rpm.kick(m.rid, w.kick);
+  }
+
+  /** Track the target's ground velocity (for the lead) and how long the aim has been on it. */
+  private trackTarget(m: Mate, t: Enemy, dt: number): void {
+    const p = t.mesh.position;
+    if (m.lastT === t && dt > 0) {
+      const vx = (p.x - m.lastTX) / dt, vz = (p.z - m.lastTZ) / dt;
+      // A teleport (blink, respawn) is not a velocity.
+      if (vx * vx + vz * vz < 60 * 60) {
+        const k = Math.min(1, dt * 5);
+        m.tvx += (vx - m.tvx) * k;
+        m.tvz += (vz - m.tvz) * k;
+      }
+      m.aimHold += dt;
+    } else {
+      m.tvx = 0; m.tvz = 0;
+      m.aimHold = 0;
+    }
+    m.lastT = t;
+    m.lastTX = p.x;
+    m.lastTZ = p.z;
   }
 
   private combat(m: Mate, dt: number, live: boolean): void {
     if (m.downed || !live) return;
     const h = this.host;
     const w = WEAPON[m.weapon] ?? WEAPON.pistol;
+    m.bloom *= Math.exp(-dt * 4);
+    if (m.suppress > 0) m.suppress -= dt;
     // Reloading: nothing else happens with the gun.
     if (m.reloadT > 0) {
       m.reloadT -= dt;
       if (m.reloadT <= 0) m.mag = w.mag;
+      if (m.target) this.trackTarget(m, m.target, dt);
       return;
     }
     if (m.mode === 'revive' && m.reviveProg > 0) return; // hands busy
@@ -1216,22 +1650,36 @@ export class StoryCompanions {
       const next = this.pickTarget(m, this.liveThreats(), range);
       if (next && next !== m.target) {
         m.fireT = Math.max(m.fireT, this.settle * (0.7 + Math.random() * 0.6));
-        if (!m.target && this.liveThreats().length >= 3) this.say(m, ['Contact!', 'Robots, incoming!', 'Here they come!'], 14);
+        m.losT = 0;
+        // Something closing on the player: say so as they swing onto it.
+        const dP = Math.hypot(next.mesh.position.x - h.player.x, next.mesh.position.z - h.player.z);
+        if (dP < 9 && this.skill > 0.25) this.say(m, ['Got the one on you!', 'I’ve got it — covering you!', 'On it — stay put!'], 10);
       }
       m.target = next;
-      if (next) m.hasLos = this.clearLine(h.obstacles((m.x + next.mesh.position.x) / 2, (m.z + next.mesh.position.z) / 2, Math.hypot(next.mesh.position.x - m.x, next.mesh.position.z - m.z) / 2 + 3), m.x, m.z, next.mesh.position.x, next.mesh.position.z);
     }
     const t = m.target;
-    if (!t) { m.pitch *= Math.max(0, 1 - dt * 4); return; }
+    if (!t) { m.pitch *= Math.max(0, 1 - dt * 4); m.noLosT = 0; return; }
+    this.trackTarget(m, t, dt);
     const tp = t.mesh.position;
     const dx = tp.x - m.x, dz = tp.z - m.z;
     const flat = Math.hypot(dx, dz);
+    // Line of sight, re-checked a few times a second.
+    m.losT -= dt;
+    if (m.losT <= 0) {
+      m.losT = 0.3 + Math.random() * 0.15;
+      m.hasLos = this.lineTo(m, tp.x, tp.z, flat);
+    }
+    if (!m.hasLos) {
+      m.noLosT += dt;
+      if (m.noLosT > 1.2) m.decideT = Math.min(m.decideT, 0.05);
+    } else m.noLosT = 0;
     // The gun has to swing onto the target.
     const want = Math.atan2(dx, dz);
     const err = shortAngle(want - m.yaw);
     m.yaw += THREE.MathUtils.clamp(err, -this.turnRate * dt, this.turnRate * dt);
-    m.pitch = THREE.MathUtils.clamp(-Math.atan2(tp.y + 1.5 - (m.y + 4.4), flat), -0.6, 0.6);
-    if (Math.abs(err) > 0.2 || !m.hasLos) return;
+    const sc = h.enemyScale(t);
+    m.pitch = THREE.MathUtils.clamp(Math.atan2(tp.y + 1.25 * sc - (m.y + 4.4), flat), -0.6, 0.6);
+    if (Math.abs(err) > 0.2 || !m.hasLos) { m.aimHold = Math.min(m.aimHold, 0.15); return; }
     // Never through the player: hold fire and step aside.
     const px = h.player.x, pz = h.player.z;
     const L2 = flat * flat;
@@ -1249,27 +1697,22 @@ export class StoryCompanions {
     m.shotsLeft--;
     if (m.shotsLeft <= 0) m.restT = (0.5 + Math.random() * 0.9) * this.restMult * (oc ? 0.4 : 1);
     if (!h.rpm.getMuzzle(m.rid, _from)) _from.set(m.x, m.y + 4.4, m.z);
-    const moving = m.spot ? Math.hypot(m.spot.x - m.x, m.spot.z - m.z) > 1.5 : false;
-    const stance = (moving ? 0.75 : 1) * (m.crouch ? 1.08 : 1);
-    const chance = Math.min(0.95, w.accuracy * this.accMult * stance * (1 - this.falloff * Math.min(1, flat / Math.max(1, range))));
-    const hit = Math.random() < chance;
-    this.shots++;
-    if (hit) this.hits++;
+    const moving = Math.hypot(m.vx, m.vz) > 3;
     const powerMult = (oc ? 1.4 : 1) * (m.cloaked ? 1.5 : 1);
-    // A cloaked Warden's hits don't give her away.
-    h.fire(_from, t, w.damage * this.damageMult * powerMult, hit, w.damage >= 30 || oc, hit && !m.cloaked && Math.random() < 0.35 ? m.proxy : null);
+    this.shoot(m, t, w, m.weapon, _from, moving, powerMult, w.damage >= 30 || oc);
     if (!oc) m.mag--;
     if (m.mag <= 0) {
       m.reloadT = w.reload * (1.25 - 0.25 * this.skill);
+      h.rpm.setReload(m.rid, m.reloadT);
       if (this.liveThreats().length > 1) this.say(m, ['Reloading!', 'Changing mags — cover me!', 'Reloading — I’m dry!'], 10);
       h.sound('reload_magout', m.x, m.y + 3.5, m.z, 0.3, 1);
     }
   }
 
   private gunner(m: Mate, dt: number, jeep: StoryJeep): void {
-    const h = this.host;
     const w = MOUNTED_GUN;
     const range = w.range * this.rangeMult;
+    m.bloom *= Math.exp(-dt * 4);
     m.retargetT -= dt;
     if (m.retargetT <= 0 || (m.target && (m.target.dead || m.target.health <= 0 || m.target.hijacked))) {
       m.retargetT = this.reaction * (0.8 + Math.random() * 0.4);
@@ -1277,6 +1720,7 @@ export class StoryCompanions {
     }
     const t = m.target;
     if (!t) return;
+    this.trackTarget(m, t, dt);
     const tp = t.mesh.position;
     m.yaw = Math.atan2(tp.x - m.x, tp.z - m.z);
     jeep.aimGun(tp.x, tp.y + 1.5, tp.z, dt);
@@ -1288,12 +1732,8 @@ export class StoryCompanions {
     m.shotsLeft--;
     if (m.shotsLeft <= 0) m.restT = (0.5 + Math.random() * 0.9) * this.restMult;
     jeep.mgMuzzle(_from);
-    const flat = Math.hypot(tp.x - m.x, tp.z - m.z);
-    const chance = Math.min(0.95, w.accuracy * this.accMult * 0.85 * (1 - this.falloff * Math.min(1, flat / range)));
-    const hit = Math.random() < chance;
-    this.shots++;
-    if (hit) this.hits++;
-    h.fire(_from, t, w.damage * this.damageMult, hit, true, null);
+    // Bouncing over the sand: the mount is never as steady as the ground.
+    this.shoot(m, t, w, 'mounted', _from, true, 1, true);
   }
 
   private pose(m: Mate): void {
