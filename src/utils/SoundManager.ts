@@ -141,6 +141,19 @@ class SoundManager {
   }
 
   /**
+   * Dip the music bus under spoken dialogue (story voice-over) so every line
+   * reads clearly, then swell back. Idempotent; cheap.
+   */
+  setDialogueDuck(on: boolean): void {
+    if (this.dialogueDuck === on) return;
+    this.dialogueDuck = on;
+    if (!this.audioContext || !this.musicInput) return;
+    const g = (this.musicInput as GainNode).gain;
+    g.setTargetAtTime(on ? 0.45 : 1, this.audioContext.currentTime, on ? 0.12 : 0.6);
+  }
+  private dialogueDuck = false;
+
+  /**
    * Expose the shared context + a music-only gain feeding the master bus.
    * Lazily initializes the context (safe: callers run after a user gesture).
    * Returns null when Web Audio is unavailable so music degrades silently.

@@ -18,6 +18,7 @@ import {
   normalizeUsername,
 } from '../../convex/authValidation';
 import MenuShell from './MenuShell';
+import { useHideMusicButton } from '../utils/musicButtonVisibility';
 
 interface AuthMenuProps {
   onClose: () => void;
@@ -42,6 +43,7 @@ const AuthMenu = ({ onClose, onSignedIn, initialMode = 'signIn' }: AuthMenuProps
   const registrationFull = availability?.full ?? false;
   const remaining = availability?.remaining;
   const isTouch = detectIsTouch();
+  useHideMusicButton(isTouch);
 
   // ── Live username validation + availability check (sign-up step 1) ─────────
   // The username runs through the SAME `checkUsername` the server uses, so a

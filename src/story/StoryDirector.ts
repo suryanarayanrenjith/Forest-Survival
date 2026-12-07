@@ -57,6 +57,10 @@ export interface LineView {
   hold: number;
   /** Shown as a cinematic subtitle rather than a radio card. */
   cinematic: boolean;
+  /** Over the radio from somewhere else (static under the voice). */
+  remote?: boolean;
+  /** A squad call-out in the heat of a fight (spoken quicker). */
+  bark?: boolean;
 }
 export interface ObjectiveView {
   key: number;
@@ -70,6 +74,9 @@ export interface ObjectiveView {
   count: number | null;
   /** The objective's ring/marker colour. */
   color: number;
+  /** Where this objective falls in the chapter: step of steps (the route as it stands now). */
+  step: number;
+  steps: number;
 }
 export interface TitleView { number: number; title: string; place: string; key: number }
 export interface ChoiceView {
@@ -91,9 +98,19 @@ export interface StoryUiBridge {
   letterbox(on: boolean): void;
   choice(c: ChoiceView | null): void;
   prompt(text: string | null): void;
-  /** Objective complete / checkpoint toasts. */
-  toast(eyebrow: string, title: string, accent?: string): void;
+  /** Objective complete / checkpoint toasts (`kind` picks the banner's icon). */
+  toast(eyebrow: string, title: string, accent: string, kind: ToastKind): void;
 }
+
+/** What a toast announces: the banner art, and whether it retires the threat card. */
+export type ToastKind = 'objective' | 'checkpoint' | 'kit' | 'support' | 'wave' | 'item';
+
+/**
+ * Real seconds a finished objective's "Objective complete" banner gets before
+ * a cutscene / decision / chapter end takes the screen. Without it the outro's
+ * letterbox slid straight over the banner and sliced the title in half.
+ */
+const SETTLE_S = 2.8; // the banner's 2.4 s on screen + its fold-away
 
 /** Per-frame readouts the overlay polls via a ref (no React state). */
 export interface StoryLive {
@@ -114,6 +131,18 @@ export interface StoryHost {
   /** Player heading (radians): forward = (sin h, cos h). */
   playerHeading(): number;
   groundY(x: number, z: number): number;
+  /**
+   * How much scenery (tree crowns / trunks / rocks) stands between a camera at
+   * (ax, ay, az) and what it looks at (bx, by, bz): 0 = a clean view.
+   */
+  camBlock?(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number;
+  /**
+   * Voice-over: start speaking a line as it is shown. Returns its expected
+   * length in seconds (0 = silent) — the subtitle stays up at least that long.
+   */
+  voiceLine?(v: LineView): number;
+  /** True while line `key` is still being spoken. */
+  voiceBusy?(key: number): boolean;
   clearSpot(x: number, z: number, minR: number, maxR: number): { x: number; z: number };
   /** Nearest relay spire that is still broadcasting. */
   spireNear(x: number, z: number): { x: number; z: number; index: number } | null;
@@ -241,11 +270,24 @@ interface CutRun {
   heading: number;
   revealTarget: THREE.Vector3 | null;
   done: boolean;
+  /** This shot's framing fix (see frameShot): extra bearing (deg) and height scale. */
+  bOff: number;
+  hMul: number;
 }
 
 const DEG = Math.PI / 180;
+/**
+ * Framing fallbacks for a blocked shot, nearest to the authored one first:
+ * [extra bearing (deg), camera-height scale]. A lower camera slips under the
+ * crowns; a swing round the subject finds a gap between the trunks.
+ */
+const FRAMINGS: readonly (readonly [number, number])[] = [
+  [0, 1], [0, 0.55], [30, 1], [-30, 1], [30, 0.55], [-30, 0.55], [60, 1], [-60, 1], [60, 0.55], [-60, 0.55],
+  [100, 1], [-100, 1], [100, 0.55], [-100, 0.55], [140, 1], [-140, 1], [180, 1], [180, 0.55],
+];
 /** Clearance past the field line for a mast's feed junction (interact radius 7.5 + a step). */
 const FEED_CLEAR = 11;
+const SHOT_SAMPLES = [0, 0.5, 1] as const;
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const lineHold = (text: string, hold?: number) => hold ?? Math.max(2.6, Math.min(7.5, 1.5 + text.length * 0.048));
 
@@ -298,6 +340,10 @@ export class StoryDirector {
   private cut: CutRun | null = null;
   private choiceOpen: { beat: Extract<Beat, { t: 'choice' }>; options: ChoiceOption[] } | null = null;
   private waitT = 0;
+  /** > 0: holding before the next cut / choice / end (see SETTLE_S). */
+  private settleT = 0;
+  /** Set by completeObjective: the next cut / choice / end waits SETTLE_S. */
+  private settlePending = false;
   private finished = false;
   private failed = false;
   private promptShown: string | null = null;
@@ -360,7 +406,7 @@ export class StoryDirector {
   bark(who: ClassId, text: string): void {
     if (this.cut || this.choiceOpen || this.finished || this.radio.length > 1) return;
     const v = this.view({ who, text, hold: Math.min(2.6, 1.2 + text.length * 0.035) }, false);
-    if (v) this.radio.push(v);
+    if (v) { v.bark = true; this.radio.push(v); }
   }
 
   /** Esc / the SKIP button: end the cutscene now. */
@@ -409,6 +455,11 @@ export class StoryDirector {
     // First tick: start at beat 0, or right AFTER the checkpoint a resumed
     // chapter fast-forwarded to (fastForward leaves `i` on that checkpoint).
     if (!this.started) { this.started = true; this.nextBeat(); }
+    if (this.settleT > 0) {
+      this.settleT -= rawDt;
+      if (this.settleT <= 0) { this.settleT = 0; this.nextBeat(); }
+      return;
+    }
     this.beatT += dt;
     const beat = this.beats[this.i];
     if (!beat) return;
@@ -453,7 +504,15 @@ export class StoryDirector {
       const b = this.beats[this.i];
       if (!b) { this.finish(); return; }
       if (!evalCond(b.when, this.ctx())) continue;
-      if (this.enter(b)) return; // the beat runs over time
+      if (this.settlePending && (b.t === 'cut' || b.t === 'choice' || b.t === 'end')) {
+        // Let the "Objective complete" banner land first; re-enter this beat
+        // when the hold runs out (instant beats before it already ran).
+        this.settlePending = false;
+        this.settleT = SETTLE_S;
+        this.i--;
+        return;
+      }
+      if (this.enter(b)) { this.settlePending = false; return; } // the beat runs over time
     }
   }
 
@@ -487,7 +546,7 @@ export class StoryDirector {
         return false;
       case 'checkpoint': {
         h.checkpoint({ beat: this.i + 1, label: b.label, flags: { ...this.flags }, squad: { ...this.squad }, team: [...this.team] });
-        h.ui.toast('Checkpoint', b.label, '#5cc8ff');
+        h.ui.toast('Checkpoint', b.label, '#5cc8ff', 'checkpoint');
         return false;
       }
       case 'jeep': {
@@ -509,14 +568,14 @@ export class StoryDirector {
         h.grantArsenal(b.add, b.throwables, true);
         const kit = Object.entries(b.throwables ?? {}).filter(([, n]) => (n ?? 0) > 0)
           .map(([k, n]) => `${THROWABLE_NAMES[k as ThrowableKey] ?? k} ×${n}`);
-        if (kit.length) h.ui.toast('Kit', kit.join(' · '), '#fbbf24');
+        if (kit.length) h.ui.toast('Kit', kit.join(' · '), '#fbbf24', 'kit');
         return false;
       }
       case 'heal': h.heal(); return false;
       case 'airdrop': h.airdrop(b.kind); return false;
       case 'supply': h.supply(); return false;
       case 'barrage':
-        if (h.barrage()) h.ui.toast('Allied artillery', 'Shells inbound', '#ff7a33');
+        if (h.barrage()) h.ui.toast('Allied artillery', 'Shells inbound', '#ff7a33', 'support');
         return false;
       case 'net':
         h.netEvent(b.kind, b.intensity ?? 0.8);
@@ -746,8 +805,24 @@ export class StoryDirector {
     else { const p = CAST[sp as ClassId]; callsign = p.callsign; role = p.role; color = p.color; }
     return {
       key: this.lineKey++, speaker: sp, callsign, role, color, text,
-      isLead: sp === this.lead, hold: lineHold(text, l.hold), cinematic,
+      isLead: sp === this.lead, hold: lineHold(text, l.hold), cinematic, remote: !!(l.remote || l.teamTwo),
     };
+  }
+
+  /** Hand a line to the voice-over; its subtitle stays up until it is said. */
+  private voice(v: LineView): void {
+    const s = this.host.voiceLine?.(v) ?? 0;
+    if (s > 0) v.hold = Math.max(v.hold, s + 0.3);
+  }
+
+  /**
+   * A line's time is up once its hold ran out AND its voice finished — capped
+   * a few seconds past the hold, so a speech engine that never reports the
+   * end can't stall the story.
+   */
+  private lineOver(v: LineView, t: number): boolean {
+    if (t < v.hold) return false;
+    return !(t < v.hold + 4 && this.host.voiceBusy?.(v.key));
   }
 
   private queueRadio(l: Line): void {
@@ -759,7 +834,7 @@ export class StoryDirector {
     if (this.cut) return; // the cutscene owns the dialogue line while it runs
     if (this.radioCur) {
       this.radioT += rawDt;
-      if (this.radioT >= this.radioCur.hold) {
+      if (this.lineOver(this.radioCur, this.radioT)) {
         this.radioCur = null;
         this.host.ui.line(null);
       }
@@ -769,6 +844,7 @@ export class StoryDirector {
     if (!next) return;
     this.radioCur = next;
     this.radioT = 0;
+    this.voice(next);
     this.host.ui.line(next);
     this.host.sound(next.speaker === 'ark' ? 'story_ark' : 'radio_in', next.speaker === 'ark' ? 0.55 : 0.45,
       next.speaker === 'ark' || next.speaker === 'narrator' ? 1 : CAST[next.speaker as ClassId]?.pitch ?? 1);
@@ -784,7 +860,9 @@ export class StoryDirector {
     this.cut = {
       shots, lines: views, shotIdx: 0, shotT: 0, lineIdx: 0, lineT: 0,
       titleT: title ? 4.2 : 0, reveal: false, revealTarget: null, done: false, heading: this.host.playerHeading(),
+      bOff: 0, hMul: 1,
     };
+    this.frameShot();
     this.host.setCinematic(true);
     this.host.ui.letterbox(true);
     this.clearPrompt();
@@ -801,8 +879,9 @@ export class StoryDirector {
     this.cut = {
       shots: [{ dur, from: { a: 'boss', d: 16, b: 35, h: 5, lookH: 5 }, to: { a: 'boss', d: 11, b: 10, h: 3.5, lookH: 6 } }],
       lines: [], shotIdx: 0, shotT: 0, lineIdx: 0, lineT: 0, titleT: 0, reveal: true, revealTarget: target.clone(), done: false,
-      heading: this.host.playerHeading(),
+      heading: this.host.playerHeading(), bOff: 0, hMul: 1,
     };
+    this.frameShot();
     if (line) { const v = this.view(line, true); if (v) { v.hold = dur; this.cut.lines.push(v); } }
     this.host.setCinematic(true);
     this.host.setTimeScale(0.25);
@@ -816,6 +895,7 @@ export class StoryDirector {
     const c = this.cut;
     if (!c) return;
     const l = c.lines[c.lineIdx] ?? null;
+    if (l) this.voice(l);
     this.host.ui.line(l);
     if (l) this.host.sound(l.speaker === 'ark' ? 'story_ark' : 'radio_in', 0.3,
       l.speaker === 'ark' || l.speaker === 'narrator' ? 1 : CAST[l.speaker as ClassId]?.pitch ?? 1);
@@ -828,13 +908,13 @@ export class StoryDirector {
       if (c.titleT <= 0) { this.host.ui.title(null); this.showCutLine(); }
     } else if (c.lineIdx < c.lines.length) {
       c.lineT += rawDt;
-      if (c.lineT >= c.lines[c.lineIdx].hold) { c.lineIdx++; c.lineT = 0; this.showCutLine(); }
+      if (this.lineOver(c.lines[c.lineIdx], c.lineT)) { c.lineIdx++; c.lineT = 0; this.showCutLine(); }
     }
     // Shots
     const shot = c.shots[c.shotIdx];
     if (shot) {
       c.shotT += rawDt;
-      if (c.shotT >= shot.dur && c.shotIdx < c.shots.length - 1) { c.shotIdx++; c.shotT = 0; }
+      if (c.shotT >= shot.dur && c.shotIdx < c.shots.length - 1) { c.shotIdx++; c.shotT = 0; this.frameShot(); }
     }
     const shotsDone = !shot || (c.shotIdx >= c.shots.length - 1 && c.shotT >= (c.shots[c.shotIdx]?.dur ?? 0));
     const linesDone = c.titleT <= 0 && c.lineIdx >= c.lines.length;
@@ -883,7 +963,7 @@ export class StoryDirector {
     return heading;
   }
 
-  private posePoint(pose: CamPose, pos: THREE.Vector3, look: THREE.Vector3): void {
+  private posePoint(pose: CamPose, pos: THREE.Vector3, look: THREE.Vector3, bOff = 0, hMul = 1): void {
     let heading = this.anchorFrame(pose, look);
     const g = this.host.groundY(look.x, look.z);
     const ax = look.x, az = look.z;
@@ -895,29 +975,63 @@ export class StoryDirector {
       lookGround = this.host.groundY(this._lt.x, this._lt.z);
       look.set(this._lt.x, 0, this._lt.z);
     }
-    const a = heading - pose.b * DEG;
+    const a = heading - (pose.b + bOff) * DEG;
     pos.set(ax + Math.sin(a) * pose.d, 0, az + Math.cos(a) * pose.d);
     const camGround = this.host.groundY(pos.x, pos.z);
-    pos.y = Math.max(camGround + 1.4, g + pose.h);
+    pos.y = Math.max(camGround + 1.4, g + pose.h * hMul);
     look.y = lookGround + (pose.lookH ?? 4);
   }
   private _lt = new THREE.Vector3();
+
+  /** The camera + look point of `shot` at progress t (0..1) under a framing fix. */
+  private evalShot(shot: Shot, t: number, bOff: number, hMul: number, pos: THREE.Vector3, look: THREE.Vector3): void {
+    this.posePoint(shot.from, this._a, this._la, bOff, hMul);
+    if (shot.to) {
+      this.posePoint(shot.to, this._b, this._lb, bOff, hMul);
+      const k = easeInOut(t);
+      pos.copy(this._a).lerp(this._b, k);
+      look.copy(this._la).lerp(this._lb, k);
+    } else {
+      pos.copy(this._a);
+      look.copy(this._la);
+    }
+  }
+
+  /**
+   * Keep the lens out of the trees: score the shot's start, middle and end
+   * for scenery between camera and subject, and if the authored framing is
+   * blocked take the nearest clean variant (a lower camera, then a swing round
+   * the subject). Runs once per shot, never per frame.
+   */
+  private frameShot(): void {
+    const c = this.cut;
+    if (!c) return;
+    c.bOff = 0;
+    c.hMul = 1;
+    const shot = c.shots[c.shotIdx];
+    const block = this.host.camBlock?.bind(this.host);
+    if (!shot || !block) return;
+    let best = Infinity;
+    for (const [off, hm] of FRAMINGS) {
+      let s = 0;
+      for (const t of SHOT_SAMPLES) {
+        this.evalShot(shot, t, off, hm, this._fp, this._fl);
+        s += block(this._fp.x, this._fp.y, this._fp.z, this._fl.x, this._fl.y, this._fl.z);
+        if (s >= best) break;
+      }
+      if (s < best) { best = s; c.bOff = off; c.hMul = hm; }
+      if (best === 0) break;
+    }
+  }
+  private _fp = new THREE.Vector3();
+  private _fl = new THREE.Vector3();
 
   private poseCamera(t: number): void {
     const c = this.cut;
     if (!c) return;
     const shot = c.shots[c.shotIdx];
     if (!shot) return;
-    this.posePoint(shot.from, this._a, this._la);
-    if (shot.to) {
-      this.posePoint(shot.to, this._b, this._lb);
-      const k = easeInOut(t);
-      this.camPos.copy(this._a).lerp(this._b, k);
-      this.camLook.copy(this._la).lerp(this._lb, k);
-    } else {
-      this.camPos.copy(this._a);
-      this.camLook.copy(this._la);
-    }
+    this.evalShot(shot, t, c.bOff, c.hMul, this.camPos, this.camLook);
     this.camFov = shot.fov ?? 52;
   }
 
@@ -1025,6 +1139,7 @@ export class StoryDirector {
       seconds: 'seconds' in o ? o.seconds : null,
       count: o.kind === 'collect' ? run.items.length : o.kind === 'hijack' || o.kind === 'hack' ? o.count : o.kind === 'assault' ? o.waves.length : null,
       color: BEACON_COLOR[o.kind],
+      ...this.objectiveStep(),
     });
     h.sound('story_objective', 0.5);
     this.live.hint = '';
@@ -1160,7 +1275,7 @@ export class StoryDirector {
           run.bosses = [];
           if (run.wave >= o.waves.length) { run.done = true; break; }
           run.gapT = o.gap ?? 4;
-          h.ui.toast('Wave cleared', `${run.wave} / ${o.waves.length}`, '#ff5a5f');
+          h.ui.toast('Wave cleared', `${run.wave} / ${o.waves.length}`, '#ff5a5f', 'wave');
           h.sound('waveComplete', 0.55);
         }
         break;
@@ -1191,7 +1306,7 @@ export class StoryDirector {
             run.taken[k] = true;
             h.props.takeItem(k);
             h.sound('powerUp', 0.7, 1.2);
-            h.ui.toast(o.item, `${run.taken.filter(Boolean).length} / ${run.items.length}`, '#fbbf24');
+            h.ui.toast(o.item, `${run.taken.filter(Boolean).length} / ${run.items.length}`, '#fbbf24', 'item');
           }
         }
         if (run.taken.every(Boolean)) run.done = true;
@@ -1358,9 +1473,10 @@ export class StoryDirector {
     if (!run) return;
     // A finished feed cut takes its mast down for good.
     if (run.obj.kind === 'interact' && this.spireIndex >= 0) { this.host.silenceSpire(this.spireIndex); this.spireIndex = -1; }
-    this.host.ui.toast('Objective complete', this.say(run.obj.label), OBJECTIVE_ACCENT);
+    this.host.ui.toast('Objective complete', this.say(run.obj.label), OBJECTIVE_ACCENT, 'objective');
     this.host.sound('story_complete', 0.7);
     this.clearObjective();
+    this.settlePending = true;
     this.nextBeat();
   }
 
@@ -1394,6 +1510,23 @@ export class StoryDirector {
     };
   }
 
+  /**
+   * "Objective 3 of 8": counts the chapter's objective beats on the route the
+   * flags take right now (a later choice can add or drop a branch, so the
+   * total is re-read at every objective rather than fixed up front).
+   */
+  private objectiveStep(): { step: number; steps: number } {
+    const ctx = this.ctx();
+    let step = 0, steps = 0;
+    for (let k = 0; k < this.beats.length; k++) {
+      const b = this.beats[k];
+      if (b.t !== 'obj') continue;
+      if (k === this.i) { steps++; step = steps; continue; } // the live one always counts
+      if (evalCond(b.when, ctx)) steps++;
+    }
+    return { step: Math.max(1, step), steps: Math.max(step, steps) };
+  }
+
   /** DEV harness: stop the live objective's trickle (a guaranteed lull). */
   debugQuiet(): void { this.trickle = null; }
 
@@ -1409,6 +1542,7 @@ export class StoryDirector {
 
   /** DEV harness: skip the cutscene, take the first option, or finish the objective. */
   debugSkip(): void {
+    if (this.settleT > 0) { this.settleT = 0; this.nextBeat(); return; }
     if (this.cut) { this.cut.done = true; return; }
     if (this.choiceOpen) {
       const open = this.choiceOpen;

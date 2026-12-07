@@ -13,6 +13,8 @@ export interface StoryHudEls {
   waypoint: HTMLDivElement | null;
   waypointLabel: HTMLSpanElement | null;
   waypointDist: HTMLSpanElement | null;
+  /** Chevron that points at an off-screen waypoint (hidden while it's in view). */
+  waypointArrow: HTMLSpanElement | null;
   progressBar: HTMLDivElement | null;
   progressText: HTMLSpanElement | null;
   progressWrap: HTMLDivElement | null;
@@ -24,7 +26,7 @@ export interface StoryHudEls {
 export function emptyStoryHud(): StoryHudEls {
   return {
     squad: {},
-    waypoint: null, waypointLabel: null, waypointDist: null, progressBar: null, progressText: null,
+    waypoint: null, waypointLabel: null, waypointDist: null, waypointArrow: null, progressBar: null, progressText: null,
     progressWrap: null, hint: null, speed: null, speedBar: null,
   };
 }

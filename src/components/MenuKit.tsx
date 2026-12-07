@@ -64,7 +64,7 @@ export function MenuScreenHeader({ eyebrow, title, subtitle, accent, compact, ch
       <div
         aria-hidden="true"
         className="pointer-events-none absolute -inset-x-16 -inset-y-6 -z-10"
-        style={{ background: 'radial-gradient(ellipse 60% 62% at 50% 52%, rgba(3,9,7,0.62) 0%, rgba(3,9,7,0.28) 55%, transparent 78%)' }}
+        style={{ background: 'radial-gradient(ellipse 64% 72% at 50% 56%, rgba(3,9,7,0.7) 0%, rgba(3,9,7,0.4) 55%, transparent 80%)' }}
       />
       <p className={`font-hud text-[10px] tracking-[0.4em] font-semibold uppercase mb-2 ${ACCENTS[accent].text}`}>{eyebrow}</p>
       <h1 className={`font-display title-bio font-semibold uppercase tracking-wide ${compact ? 'text-3xl' : 'text-4xl sm:text-5xl'}`}>

@@ -95,6 +95,34 @@ const arkVoice: Gen = (ctx, sr) => render(ctx, sr, 0.45, (t) => {
   return crushed * gate * env(t, 0.005, 0.12, 0.45);
 }, 0.5);
 
+/** Loopable radio static: band-limited hiss with a slow crackle (under far-away voices). */
+const radioHiss: Gen = (ctx, sr) => {
+  let lp = 0, hp = 0, prev = 0;
+  const seconds = 2;
+  return render(ctx, sr, seconds, (t) => {
+    const n = Math.random() * 2 - 1;
+    hp = 0.92 * (hp + n - prev);
+    prev = n;
+    lp += (hp - lp) * 0.35;
+    // Seamless loop: crackle density follows a whole number of cycles.
+    const crackle = Math.random() < 0.0009 * (1 + Math.sin(2 * Math.PI * t / seconds)) ? (Math.random() * 2 - 1) * 3 : 0;
+    return lp * (0.75 + 0.25 * Math.sin(2 * Math.PI * 3 * t / seconds)) + crackle;
+  }, 0.5);
+};
+
+/** Key-up at the end of a radio call: a short squelch tail and a click. */
+const radioOut: Gen = (ctx, sr) => {
+  let hp = 0, prev = 0;
+  return render(ctx, sr, 0.16, (t) => {
+    const n = Math.random() * 2 - 1;
+    hp = 0.8 * (hp + n - prev);
+    prev = n;
+    const tail = hp * (t < 0.1 ? 1 : Math.exp(-(t - 0.1) * 60)) * 0.6;
+    const click = t > 0.1 ? Math.sin(2 * Math.PI * 900 * (t - 0.1)) * Math.exp(-(t - 0.1) * 140) : 0;
+    return tail + click;
+  }, 0.45);
+};
+
 const titleSwell: Gen = (ctx, sr) => {
   let lp = 0;
   return render(ctx, sr, 3.2, (t) => {
@@ -169,6 +197,8 @@ export function registerStorySounds(): void {
   soundManager.registerSynth('jeep_door_shut', doorShut);
   soundManager.registerSynth('radio_in', radioIn);
   soundManager.registerSynth('story_ark', arkVoice);
+  soundManager.registerSynth('radio_hiss', radioHiss);
+  soundManager.registerSynth('radio_out', radioOut);
   soundManager.registerSynth('story_title', titleSwell);
   soundManager.registerSynth('story_objective', chime([523.25, 659.25], 0.11, 0.7));
   soundManager.registerSynth('story_complete', chime([523.25, 659.25, 783.99], 0.1, 0.9));
@@ -179,5 +209,5 @@ export function registerStorySounds(): void {
 /** Every story sound, for SoundManager.prepare() behind the loader. */
 export const STORY_SOUNDS = [
   'jeep_engine', 'jeep_start', 'jeep_impact', 'jeep_horn', 'jeep_door_open', 'jeep_door_shut', 'radio_in', 'story_ark',
-  'story_title', 'story_objective', 'story_complete', 'story_choice', 'story_tick',
+  'radio_hiss', 'radio_out', 'story_title', 'story_objective', 'story_complete', 'story_choice', 'story_tick',
 ];

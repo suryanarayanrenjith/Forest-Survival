@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import {
   Pause, Play, Heart, Crosshair, Skull, Waves, Trophy, Network, LogOut, ChevronRight, Lock, Camera, RotateCcw,
-  Flag, Target, Gauge, AlertTriangle, type LucideIcon,
+  Flag, Target, Gauge, AlertTriangle, Radio, ChevronDown, type LucideIcon,
 } from 'lucide-react';
 import type { ClassId } from '../utils/CharacterModels';
 import { CAST } from '../story/storyCast';
@@ -21,6 +21,20 @@ export interface StoryPauseInfo {
   difficulty: string;
   replay: boolean;
   guest: boolean;
+  /** The latest lines of dialogue this attempt (oldest first). */
+  comms?: StoryCommsEntry[];
+}
+
+/** One line in the story comms log. */
+export interface StoryCommsEntry {
+  key: number;
+  who: string;
+  role: string;
+  color: string;
+  you: boolean;
+  text: string;
+  ark: boolean;
+  narrator: boolean;
 }
 
 interface PauseMenuProps {
@@ -113,6 +127,54 @@ const ConfirmPanel = ({ c, onCancel }: { c: Confirm; onCancel: () => void }) => 
     </div>
   </div>
 );
+
+/**
+ * Story: the attempt's dialogue so far, newest at the bottom — for the line
+ * that scrolled past mid-firefight. Collapsed until asked for.
+ */
+const CommsLog = ({ entries }: { entries: StoryCommsEntry[] }) => {
+  const [open, setOpen] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (open && el) el.scrollTop = el.scrollHeight;
+  }, [open]);
+  return (
+    <div className="mt-2.5 border-t border-white/[0.07] pt-2.5">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center gap-2.5 text-left"
+        aria-expanded={open}
+      >
+        <Radio className="h-3.5 w-3.5 flex-shrink-0 text-amber-300" strokeWidth={2.2} />
+        <span className="font-hud flex-1 text-[11px] text-white/60">
+          Comms log <span className="text-white/35">· {entries.length} line{entries.length === 1 ? '' : 's'}</span>
+        </span>
+        <ChevronDown className="h-3.5 w-3.5 text-white/45 transition-transform" style={{ transform: open ? 'rotate(180deg)' : undefined }} strokeWidth={2.4} />
+      </button>
+      {open && (
+        <div ref={listRef} className="mt-2 max-h-[220px] space-y-2 overflow-y-auto pr-1">
+          {entries.map((e) => (
+            <div key={e.key} className="text-left">
+              {!e.narrator && (
+                <span className="font-display flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide" style={{ color: e.color }}>
+                  {e.who}
+                  {e.you && (
+                    <span className="hud-label px-1 py-px" style={{ fontSize: 7, letterSpacing: '0.18em', color: '#061410', background: e.color, borderRadius: '4px 1px' }}>You</span>
+                  )}
+                </span>
+              )}
+              <p className={`text-[12px] leading-snug ${e.ark ? 'font-hud uppercase tracking-wide text-rose-200/90' : e.narrator ? 'italic text-white/60' : 'text-white/80'}`}>
+                {e.text}
+              </p>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
 
 const PauseMenu = ({
   health, ammo, maxAmmo, enemiesKilled, score, wave, onMainMenu, onSkillTree, showSkillTree = true, skillTreeLocked = false,
@@ -229,6 +291,7 @@ const PauseMenu = ({
                 </span>
               </div>
             )}
+            {info.comms && info.comms.length > 0 && <CommsLog entries={info.comms} />}
           </div>
         )}
 

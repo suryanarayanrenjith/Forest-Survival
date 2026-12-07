@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { m } from 'motion/react';
 import { useLaneSlot, LANE_TRANSITION } from './hudLane';
 
@@ -42,6 +42,29 @@ const TopBanner = ({ item, onDone, compact = false, slot = 'banner' }: {
   // An icon (not a gun strip) frees the band up: tighter padding, more room
   // for a long title in the narrow desktop lane (520 px at 1280 wide).
   const dense = (item.artWidth ?? 236) < 160;
+  const bandRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLDivElement>(null);
+  // A narrow lane (desktop 1280–1400 wide, where it is ~520–640 px) can't
+  // hold a 236 px gun strip, wide padding AND a 46 px title: the title column
+  // shrank to ~120 px and a word like LAUNCHER was sliced off by the band's
+  // clip. There the art shrinks and the padding tightens …
+  const [narrow, setNarrow] = useState(false);
+  const baseSize = item.titleSize ? (compact ? Math.round(item.titleSize * 0.55) : item.titleSize) : compact ? 24 : 46;
+  // … and the title steps its size down until its longest word fits the
+  // column (never below 18 px). Both run before the first paint; the fit
+  // waits for the narrow re-layout so it never measures the old column.
+  const [fitSize, setFitSize] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const band = bandRef.current, el = titleRef.current;
+    if (!band || !el) return;
+    const wantNarrow = band.offsetWidth > 0 && band.offsetWidth < 660;
+    if (wantNarrow !== narrow) { setNarrow(wantNarrow); return; }
+    const cur = fitSize ?? baseSize;
+    if (el.scrollWidth > el.clientWidth + 1 && cur > 18) {
+      setFitSize(Math.max(18, Math.min(cur - 2, Math.floor((cur * el.clientWidth) / el.scrollWidth))));
+    }
+  }, [narrow, fitSize, baseSize]);
+  const artW = compact ? Math.round((item.artWidth ?? 236) * 0.54) : narrow ? Math.min(item.artWidth ?? 236, 150) : item.artWidth ?? 236;
   // Stacks in the top-centre lane (hudLane) — never over the boss bar,
   // combo / streak stack or the wave band, whatever else is showing.
   const rootRef = useRef<HTMLDivElement>(null);
@@ -54,6 +77,7 @@ const TopBanner = ({ item, onDone, compact = false, slot = 'banner' }: {
   return (
     <div ref={rootRef} className="pointer-events-none fixed flex justify-center" style={{ top, left: 'var(--lane-left, 0px)', right: 'var(--lane-right, 0px)', zIndex: 60, transition: LANE_TRANSITION }}>
       <m.div
+        ref={bandRef}
         data-hud={`lane-${slot}`}
         className="relative"
         style={{ width: compact ? 'min(var(--lane-max-w, 94vw), 520px)' : 'min(var(--lane-max-w, 92vw), 880px)' }}
@@ -76,11 +100,11 @@ const TopBanner = ({ item, onDone, compact = false, slot = 'banner' }: {
           animate={{ x: '320%' }}
           transition={{ duration: 1.1, delay: 0.3, ease: [0.3, 0, 0.2, 1] }}
         />
-        <div className={`relative flex items-center justify-center ${compact ? 'gap-4 px-6 py-3' : dense ? 'gap-5 px-9 py-4' : 'gap-8 px-16 py-5'}`}>
+        <div className={`relative flex items-center justify-center ${compact ? 'gap-4 px-6 py-3' : dense ? 'gap-5 px-9 py-4' : narrow ? 'gap-5 px-9 py-4' : 'gap-8 px-16 py-5'}`}>
           {item.art && (
             <m.div
               className="banner-art flex-shrink-0"
-              style={{ width: compact ? Math.round((item.artWidth ?? 236) * 0.54) : item.artWidth ?? 236, height: compact ? 48 : 86 }}
+              style={{ width: artW, height: compact ? 48 : narrow && !dense ? 64 : 86 }}
               initial={{ x: 60, opacity: 0 }}
               animate={{ x: 0, opacity: 1, transition: { type: 'spring', stiffness: 260, damping: 26, delay: 0.16 } }}
             >
@@ -97,8 +121,9 @@ const TopBanner = ({ item, onDone, compact = false, slot = 'banner' }: {
               {item.eyebrow}
             </m.div>
             <m.div
-              className={`font-display mt-1 uppercase leading-none text-white ${item.titleSize ? '' : compact ? 'text-[24px]' : 'text-[46px]'}`}
-              style={{ letterSpacing: '0.06em', ...(item.titleSize ? { fontSize: compact ? Math.round(item.titleSize * 0.55) : item.titleSize, lineHeight: 1.08 } : null) }}
+              ref={titleRef}
+              className="font-display mt-1 uppercase text-white"
+              style={{ letterSpacing: '0.06em', fontSize: fitSize ?? baseSize, lineHeight: item.titleSize ? 1.08 : 1 }}
               initial={{ opacity: 0, y: 14, scale: 1.08 }}
               animate={{ opacity: 1, y: 0, scale: 1, transition: { type: 'spring', stiffness: 300, damping: 22, delay: 0.28 } }}
             >

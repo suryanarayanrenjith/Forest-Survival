@@ -64,6 +64,11 @@ export function mergeSquad(launch: StoryLaunch, chapterSquad: Squad): Squad {
 const wardenFlag = (v: unknown, fallback: ClassId): ClassId => (isClassId(v) ? v : fallback);
 
 /** Plain-language consequences for the chapter-end screen, as the player reads them. */
+/** "A", "A and B", "A, B and C". */
+function listNames(names: string[]): string {
+  return names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
 export function describeChanges(
   before: Squad, after: Squad,
   flagsBefore: Record<string, unknown>, flagsAfter: Record<string, unknown>,
@@ -72,22 +77,31 @@ export function describeChanges(
   const out: string[] = [];
   const keeper = flagsAfter.greyline === 'fortress' ? wardenFlag(flagsAfter.keeper, 'heavy') : null;
   const guide = flagsAfter.convoy === 'saved' ? wardenFlag(flagsAfter.guide, 'scout') : null;
+  // Wardens who share a fate share a line ("SWIFT, ANVIL and VOS headed
+  // north…" rather than one identical sentence per name).
+  const groups = new Map<string, { names: string[]; one: string; many: string }>();
+  const add = (key: string, cs: string, one: string, many = one) => {
+    let g = groups.get(key);
+    if (!g) groups.set(key, (g = { names: [], one, many }));
+    g.names.push(cs);
+  };
   for (const id of Object.keys(after) as ClassId[]) {
     if (id === lead) continue;
     const a = before[id], b = after[id];
     if (a === b) continue;
     const cs = CALLSIGNS[id];
-    if (b === 'active' && a === 'missing') out.push(`${cs} joined the squad.`);
-    else if (b === 'active' && a === 'injured') out.push(`${cs} is back on their feet.`);
-    else if (b === 'active' && a === 'away') out.push(`${cs} is back with the squad.`);
-    else if (b === 'injured') out.push(`${cs} was badly hurt and will sit out for a while.`);
-    else if (b === 'away' && id === 'operative' && flagsAfter.sable_cut === true) out.push(`${cs} left the squad.`);
-    else if (b === 'away' && id === keeper) out.push(`${cs} stays behind to hold Greyline.`);
-    else if (b === 'away' && id === guide) out.push(`${cs} is leading the refugee convoy out of the storm.`);
-    else if (b === 'away') out.push(`${cs} headed north with the second team.`);
-    else if (b === 'lost' && id === 'operative' && flagsAfter.sable_gone === true) out.push(`${cs} walked away for good.`);
-    else if (b === 'lost') out.push(`${cs} was lost.`);
+    if (b === 'active' && a === 'missing') add('joined', cs, 'joined the squad.');
+    else if (b === 'active' && a === 'injured') add('healed', cs, 'is back on their feet.', 'are back on their feet.');
+    else if (b === 'active' && a === 'away') add('back', cs, 'is back with the squad.', 'are back with the squad.');
+    else if (b === 'injured') add('hurt', cs, 'was badly hurt and will sit out for a while.', 'were badly hurt and will sit out for a while.');
+    else if (b === 'away' && id === 'operative' && flagsAfter.sable_cut === true) add(`left:${id}`, cs, 'left the squad.');
+    else if (b === 'away' && id === keeper) add(`keeper:${id}`, cs, 'stays behind to hold Greyline.');
+    else if (b === 'away' && id === guide) add(`guide:${id}`, cs, 'is leading the refugee convoy out of the storm.');
+    else if (b === 'away') add('away', cs, 'headed north with the second team.');
+    else if (b === 'lost' && id === 'operative' && flagsAfter.sable_gone === true) add(`gone:${id}`, cs, 'walked away for good.');
+    else if (b === 'lost') add('lost', cs, 'was lost.', 'were lost.');
   }
+  for (const g of groups.values()) out.push(`${listNames(g.names)} ${g.names.length > 1 ? g.many : g.one}`);
   const newly = (k: string) => flagsAfter[k] !== undefined && flagsAfter[k] !== flagsBefore[k];
   const is = (k: string, v: unknown) => newly(k) && flagsAfter[k] === v;
   if (is('factory_destroyed', true)) {

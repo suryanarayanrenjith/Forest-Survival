@@ -13,7 +13,7 @@
  */
 import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { AnimatePresence, m } from 'motion/react';
-import { Crosshair, Gauge, Hand, SkipForward } from 'lucide-react';
+import { ChevronUp, Crosshair, Gauge, Hand, SkipForward } from 'lucide-react';
 import { useLaneSlot, LANE_TRANSITION } from '../hudLane';
 import { CAST } from '../../story/storyCast';
 import type { ChoiceView, LineView, ObjectiveView, TitleView } from '../../story/StoryDirector';
@@ -94,8 +94,13 @@ function ObjectiveTracker({ objective, hud, isTouch }: { objective: ObjectiveVie
         style={{ borderRadius: SHAPE, background: 'rgba(5,9,8,0.72)', boxShadow: '0 8px 24px rgba(0,0,0,0.35)' }}
       >
         <span className="absolute bottom-0 left-0 top-0 w-[3px]" style={{ background: '#2ee8b4' }} />
-        <p className="hud-label" style={{ fontSize: isTouch ? 8 : 8.5, letterSpacing: '0.2em', color: 'rgba(46,232,180,0.85)' }}>
-          {objective.chapter}
+        <p className="hud-label flex items-baseline justify-between gap-2" style={{ fontSize: isTouch ? 8 : 8.5, letterSpacing: '0.2em', color: 'rgba(46,232,180,0.85)' }}>
+          <span className="min-w-0 truncate">{objective.chapter}</span>
+          {objective.steps > 1 && (
+            <span className="flex-shrink-0" style={{ letterSpacing: '0.12em', color: 'rgba(255,255,255,0.5)' }} title="Objective in this chapter">
+              {objective.step}/{objective.steps}
+            </span>
+          )}
         </p>
         <p className={`mt-1 flex items-start gap-1.5 font-hud font-semibold leading-snug text-white ${isTouch ? 'text-[11.5px]' : 'text-[13px]'}`}>
           <Crosshair className="mt-[2px] h-3.5 w-3.5 flex-shrink-0 text-emerald-300" strokeWidth={2.4} />
@@ -238,10 +243,20 @@ function Waypoint({ hud, hidden }: { hud: MutableRefObject<StoryHudEls>; hidden:
       className="fixed left-0 top-0 flex flex-col items-center"
       style={{ zIndex: 33, display: hidden ? 'none' : 'flex', transform: 'translate(-9999px,-9999px)', willChange: 'transform' }}
     >
-      <span
-        className="block h-3.5 w-3.5 rotate-45"
-        style={{ background: 'rgba(46,232,180,0.25)', border: '2px solid #2ee8b4', boxShadow: '0 0 12px rgba(46,232,180,0.6)' }}
-      />
+      <span className="relative flex h-3.5 w-3.5 items-center justify-center">
+        <span
+          className="block h-3.5 w-3.5 rotate-45"
+          style={{ background: 'rgba(46,232,180,0.25)', border: '2px solid #2ee8b4', boxShadow: '0 0 12px rgba(46,232,180,0.6)' }}
+        />
+        {/* Off-screen: pinned to the screen edge, this chevron points the way. */}
+        <span
+          ref={(el) => { hud.current.waypointArrow = el; }}
+          className="absolute left-1/2 top-1/2 h-5 w-5"
+          style={{ display: 'none', margin: '-10px 0 0 -10px', color: '#2ee8b4', filter: 'drop-shadow(0 0 6px rgba(46,232,180,0.8))' }}
+        >
+          <ChevronUp className="h-5 w-5" strokeWidth={3} />
+        </span>
+      </span>
       <span ref={(el) => { hud.current.waypointLabel = el; }} className="hud-label mt-1.5" style={{ fontSize: 8.5, color: '#bff7e6', textShadow: '0 1px 3px #000' }} />
       <span ref={(el) => { hud.current.waypointDist = el; }} className="hud-num text-[11px] text-white" style={{ textShadow: '0 1px 3px #000' }} />
     </div>
@@ -319,7 +334,7 @@ function Letterbox({ on }: { on: boolean }) {
 function TitleCard({ title }: { title: TitleView }) {
   return (
     <m.div
-      className="fixed inset-0 flex flex-col items-center justify-center text-center"
+      className="fixed inset-0 flex flex-col items-center justify-center px-6 text-center"
       style={{ zIndex: 72 }}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
@@ -355,6 +370,19 @@ function TitleCard({ title }: { title: TitleView }) {
   );
 }
 
+/** The speaker's class icon in a small tinted tile (cutscene subtitles). */
+function SpeakerChip({ line }: { line: LineView }) {
+  const Icon = speakerIcon(line.speaker);
+  return (
+    <span
+      className="flex h-[22px] w-[22px] flex-shrink-0 items-center justify-center"
+      style={{ borderRadius: '6px 1.5px', background: `${line.color}26`, border: `1px solid ${line.color}80`, boxShadow: '0 2px 8px rgba(0,0,0,0.6)' }}
+    >
+      <Icon style={{ width: 13, height: 13, color: line.color }} strokeWidth={2.2} />
+    </span>
+  );
+}
+
 /** Marks a line spoken by the player's own Warden. */
 function YouTag({ color }: { color: string }) {
   return (
@@ -374,27 +402,33 @@ function CinematicLayer({ line, titleUp, isTouch, onAdvance, onSkip }: {
     <div className="pointer-events-auto fixed inset-0" style={{ zIndex: 71 }} onClick={onAdvance}>
       <AnimatePresence mode="wait">
         {line && !titleUp && (
+          // Full-width row + a centred, width-capped column. (Never centre this
+          // with a translate class: Motion's `y` writes an inline transform that
+          // REPLACES it, and the subtitle slid half off the right edge.)
           <m.div
             key={line.key}
-            className="absolute left-1/2 w-[min(860px,88vw)] -translate-x-1/2 text-center"
+            className="absolute inset-x-0 flex justify-center px-[6vw]"
             style={{ bottom: 'calc(11vh + 18px)' }}
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6, transition: { duration: 0.18 } }}
             transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
           >
-            {line.speaker !== 'narrator' && (
-              <p className="flex items-center justify-center gap-2 font-display text-[15px] font-semibold uppercase tracking-[0.18em]" style={{ color: line.color, textShadow: '0 2px 8px #000' }}>
-                {line.callsign}
-                {line.isLead && <YouTag color={line.color} />}
+            <div className="w-full max-w-[860px] text-center">
+              {line.speaker !== 'narrator' && (
+                <p className="flex items-center justify-center gap-2 font-display text-[15px] font-semibold uppercase tracking-[0.18em]" style={{ color: line.color, textShadow: '0 2px 8px #000' }}>
+                  <SpeakerChip line={line} />
+                  {line.callsign}
+                  {line.isLead && <YouTag color={line.color} />}
+                </p>
+              )}
+              <p
+                className={`mt-1 leading-relaxed ${line.speaker === 'ark' ? 'font-hud uppercase tracking-wider text-rose-100' : line.speaker === 'narrator' ? 'italic text-white/90' : 'text-white'} ${isTouch ? 'text-[15px]' : 'text-[19px]'}`}
+                style={{ textShadow: '0 2px 10px rgba(0,0,0,0.95), 0 0 2px #000' }}
+              >
+                {line.text}
               </p>
-            )}
-            <p
-              className={`mt-1 leading-relaxed ${line.speaker === 'ark' ? 'font-hud uppercase tracking-wider text-rose-100' : line.speaker === 'narrator' ? 'italic text-white/90' : 'text-white'} ${isTouch ? 'text-[15px]' : 'text-[19px]'}`}
-              style={{ textShadow: '0 2px 10px rgba(0,0,0,0.95), 0 0 2px #000' }}
-            >
-              {line.text}
-            </p>
+            </div>
           </m.div>
         )}
       </AnimatePresence>

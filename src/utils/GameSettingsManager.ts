@@ -371,6 +371,11 @@ export interface UserSettings {
    *  Separate from `musicVolume` (menu music) so players can tune the combat
    *  soundscape without silencing the menus, and vice versa. */
   ambienceVolume: number;
+  /** Story voice-over loudness (0 = voice-over off; subtitles always show). */
+  voiceVolume: number;
+  /** Which voices the story may cast: `device` = installed on this device
+   *  only; `enhanced` = also the browser's natural/online voices. */
+  voiceSource: 'device' | 'enhanced';
   sensitivity: number;
   fov: number;
   showFPS: boolean;
@@ -417,6 +422,8 @@ export const defaultUserSettings: UserSettings = {
   sfxVolume: 100,
   musicVolume: 70,
   ambienceVolume: 70,
+  voiceVolume: 85,
+  voiceSource: 'device',
   sensitivity: 50,
   fov: 75,
   showFPS: false,
@@ -492,6 +499,8 @@ function mergeSettings(raw: unknown): UserSettings {
     sfxVolume: num('sfxVolume', d.sfxVolume),
     musicVolume: num('musicVolume', d.musicVolume),
     ambienceVolume: num('ambienceVolume', d.ambienceVolume),
+    voiceVolume: num('voiceVolume', d.voiceVolume),
+    voiceSource: str('voiceSource', d.voiceSource, ['device', 'enhanced'] as const),
     sensitivity: num('sensitivity', d.sensitivity),
     fov: num('fov', d.fov),
     showFPS: bool('showFPS', d.showFPS),

@@ -6,6 +6,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { detectIsTouch } from '../hooks/useDeviceInfo';
+import { useHideMusicButton } from '../utils/musicButtonVisibility';
 
 interface CreditsMenuProps {
   onClose: () => void;
@@ -59,6 +60,7 @@ const CreditsMenu = ({ onClose }: CreditsMenuProps) => {
   const githubUrl = 'https://github.com/suryanarayanrenjith/Forest-Survival';
   const wikiUrl = 'https://github.com/suryanarayanrenjith/Forest-Survival/wiki';
   const isTouch = detectIsTouch();
+  useHideMusicButton(isTouch);
 
   return (
     <>

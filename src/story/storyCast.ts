@@ -38,7 +38,7 @@ export const CAST: Record<ClassId, Persona> = {
   heavy: {
     id: 'heavy', name: 'Bram Holt', callsign: 'ANVIL', role: 'Breacher · Heavy',
     color: '#e0564f', hex: 0xe0564f, weapon: 'minigun', pitch: 0.7,
-    bio: 'Carries the shield, the ammunition and most of the squad’s bad jokes. Held the garrison alone for nine days.',
+    bio: 'Carries the shield, the ammunition and most of the squad’s bad jokes. Held the garrison alone for ten days.',
   },
   operative: {
     id: 'operative', name: 'Sable Reyes', callsign: 'SABLE', role: 'Intelligence · Operative',
@@ -65,6 +65,20 @@ export const CAST: Record<ClassId, Persona> = {
     color: '#a06bff', hex: 0xa06bff, weapon: 'sniper', pitch: 1.16,
     bio: 'No surname, no records. Walked out of the tundra wearing ARK-issue camouflage and has not said where from.',
   },
+};
+
+/** One line per voice — the Settings "Hear the cast" preview and the dossier. */
+export const VOICE_SAMPLES: Record<ClassId | 'ark' | 'narrator', string> = {
+  ranger: 'Nobody gets left in the trees. Not tonight. Not ever.',
+  scout: 'Keep up! Seriously, keep up — the trail is not going to wait for us.',
+  heavy: 'Stand behind the shield. I will tell you when it is safe. It is never safe.',
+  operative: 'I helped build what is hunting us. I will be the one who switches it off.',
+  pyro: 'They burned my home to make those things. I am going to watch the furnace go cold.',
+  medic: 'Breathe for me. Slowly. You are not going on my list today.',
+  engineer: 'Three wrecks, one prayer, and she still starts first time. Mind the paint.',
+  phantom: 'I have walked where the machines sleep. They dream about us.',
+  ark: 'FIELD TEST IN PROGRESS. SUBJECT RESPONSE: NOTED.',
+  narrator: 'Six winters ago the satellites stopped answering. One of them never stopped listening.',
 };
 
 /** The satellite's voice. */

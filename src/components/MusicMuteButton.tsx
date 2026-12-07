@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
 import { musicMute } from '../utils/musicMute';
 import { CORNER_PILL_SURFACE } from './cornerPillSurface';
+import { useMusicButtonHidden } from '../utils/musicButtonVisibility';
 
 interface MusicMuteButtonProps {
   /** Optional class override. Defaults to bottom-right floating pill. */
@@ -20,6 +21,8 @@ const MusicMuteButton = ({ className }: MusicMuteButtonProps) => {
   const [muted, setMuted] = useState<boolean>(() => musicMute.get());
 
   useEffect(() => musicMute.subscribe(setMuted), []);
+  // A full-screen phone sheet owns this corner while it is open.
+  const parked = useMusicButtonHidden();
 
   // Resting surface comes from CORNER_PILL_SURFACE so this pill always
   // matches the GitHub star pill's collapsed background exactly.
@@ -27,6 +30,8 @@ const MusicMuteButton = ({ className }: MusicMuteButtonProps) => {
     `fixed bottom-4 right-4 z-[60] flex items-center justify-center w-11 h-11 rounded-full ${CORNER_PILL_SURFACE} ` +
     'transition-all duration-200 hover:-translate-y-0.5 hover:text-white hover:border-white/30 hover:bg-black/70 ' +
     'focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/70';
+
+  if (parked) return null;
 
   return (
     <button

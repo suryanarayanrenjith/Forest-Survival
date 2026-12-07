@@ -63,6 +63,42 @@ function fmtTime(s: number): string {
 export default function StoryChapterEnd({ info, onContinue, onMenu }: { info: ChapterEndInfo; onContinue: () => void; onMenu: () => void }) {
   const finale = info.ending !== null;
   const accent = finale ? '#fbbf24' : '#2ee8b4';
+  // The squad: one compact row per Warden between chapters (right column);
+  // the epilogue's fates need room, so there it spans the full width.
+  const squadBlock = (
+    <div>
+      <p className="hud-label mb-2" style={{ fontSize: 9 }}>{finale ? 'The Wardens' : 'The squad'}</p>
+      <div className={`grid grid-cols-2 gap-2 ${finale ? 'lg:grid-cols-4' : ''}`}>
+        {CLASS_IDS.map((id) => {
+          const per = CAST[id];
+          const st = info.squad[id];
+          const Icon = CLASS_ICON[id];
+          const lbl = STATE_LABEL[st];
+          const card = { borderRadius: '10px 2.5px', background: 'rgba(255,255,255,0.035)', border: `1px solid ${id === info.lead ? `${per.color}88` : 'rgba(255,255,255,0.07)'}`, opacity: st === 'lost' ? 0.6 : 1 };
+          const state = <span className="hud-label" style={{ fontSize: 8, color: id === info.lead ? per.color : lbl.color }}>{id === info.lead ? 'You' : lbl.text}</span>;
+          // Between chapters one line per Warden (name · state); the
+          // epilogue stacks each fate under the name.
+          return finale ? (
+            <div key={id} className="flex items-start gap-2 px-2.5 py-2" style={card}>
+              <Icon className="mt-0.5 h-4 w-4 flex-shrink-0" style={{ color: per.color }} strokeWidth={2} />
+              <span className="min-w-0">
+                <span className="font-display block truncate text-[13px] font-semibold uppercase tracking-wide text-white">{per.callsign}</span>
+                <span className="block">{state}</span>
+                <span className="mt-0.5 block text-[11px] leading-snug text-white/60">{info.fates?.[id] ?? FATE[st]}</span>
+              </span>
+            </div>
+          ) : (
+            <div key={id} className="flex items-center gap-2 px-2.5 py-2" style={card}>
+              <Icon className="h-4 w-4 flex-shrink-0" style={{ color: per.color }} strokeWidth={2} />
+              <span className="font-display min-w-0 flex-1 truncate text-[13px] font-semibold uppercase leading-none tracking-wide text-white">{per.callsign}</span>
+              <span className="flex-shrink-0 leading-none">{state}</span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+
   return (
     <div
       className="pointer-events-auto absolute inset-0 overflow-y-auto"
@@ -70,16 +106,20 @@ export default function StoryChapterEnd({ info, onContinue, onMenu }: { info: Ch
       // title; below choices (90) and pause/game-over (100).
       style={{ zIndex: 85, background: 'linear-gradient(180deg, rgba(2,6,5,0.92), rgba(2,6,5,0.97))' }}
     >
-      <div className="mx-auto flex min-h-full max-w-3xl flex-col justify-center px-5 py-10">
+      <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col justify-center px-5 py-8 lg:max-w-5xl">
         <m.p className="hud-label text-center" style={{ fontSize: 10, letterSpacing: '0.45em', color: accent }}
           initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6 }}>
           {finale ? 'Epilogue' : `Chapter ${info.number} complete`}
         </m.p>
-        <m.h1 className="font-display mt-2 text-center text-4xl font-bold uppercase tracking-wide text-white sm:text-6xl"
-          initial={{ opacity: 0, letterSpacing: '0.3em' }} animate={{ opacity: 1, letterSpacing: '0.05em' }}
-          transition={{ duration: 1.1, ease: [0.16, 1, 0.3, 1] }}>
-          {finale ? info.ending!.title : info.title}
-        </m.h1>
+        {/* Wraps instead of overflowing, and the letter-spacing animates on an
+            inner span so the settling title never pushes past the column. */}
+        <h1 className="font-display mt-2 break-words text-center text-4xl font-bold uppercase leading-[1.05] text-white sm:text-6xl">
+          <m.span className="inline-block max-w-full"
+            initial={{ opacity: 0, letterSpacing: '0.24em' }} animate={{ opacity: 1, letterSpacing: '0.05em' }}
+            transition={{ duration: 1.1, ease: [0.16, 1, 0.3, 1] }}>
+            {finale ? info.ending!.title : info.title}
+          </m.span>
+        </h1>
         <p className="font-hud mt-2 text-center text-xs uppercase tracking-[0.3em] text-white/55">{info.place}</p>
         {finale && (
           <m.p className="mx-auto mt-5 max-w-xl text-center leading-relaxed text-white/80"
@@ -88,96 +128,87 @@ export default function StoryChapterEnd({ info, onContinue, onMenu }: { info: Ch
           </m.p>
         )}
 
-        {/* Stats */}
-        <div className="mt-7 grid grid-cols-3 gap-2">
-          {[
-            { icon: Skull, label: 'Robots destroyed', value: info.kills.toLocaleString(), color: '#ff5a5f' },
-            { icon: Timer, label: 'Time', value: fmtTime(info.timeS), color: '#5cc8ff' },
-            { icon: Users, label: 'Times down', value: String(info.falls), color: '#ffb265' },
-          ].map((s) => (
-            <div key={s.label} className="flex flex-col items-center gap-1 p-3" style={{ borderRadius: SHAPE, background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)' }}>
-              <s.icon className="h-4 w-4" style={{ color: s.color }} strokeWidth={2.2} />
-              <span className="hud-num text-xl text-white">{s.value}</span>
-              <span className="hud-label" style={{ fontSize: 8 }}>{s.label}</span>
-            </div>
-          ))}
-        </div>
-
-        {/* What changed */}
-        {info.changes.length > 0 && (
-          <div className="mt-5 p-4" style={{ borderRadius: SHAPE, background: 'rgba(255,178,101,0.07)', border: '1px solid rgba(255,178,101,0.25)' }}>
-            <p className="hud-label" style={{ fontSize: 9, color: '#ffb265' }}>Your choices</p>
-            <ul className="mt-2 space-y-1">
-              {info.changes.map((c) => <li key={c} className="text-sm text-white/85">{c}</li>)}
-            </ul>
-          </div>
-        )}
-
-        {/* New intel — what the chapter revealed about ARK and the masts */}
-        {info.intel && info.intel.length > 0 && (
-          <m.div className="mt-5 p-4" style={{ borderRadius: SHAPE, background: 'rgba(92,200,255,0.06)', border: '1px solid rgba(92,200,255,0.25)' }}
-            initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.35, duration: 0.6 }}>
-            <p className="hud-label flex items-center gap-1.5" style={{ fontSize: 9, color: '#5cc8ff' }}>
-              <FileText className="h-3 w-3" strokeWidth={2.4} /> {finale ? 'Final intel' : 'New intel · added to your dossier'}
-            </p>
-            <div className="mt-2 space-y-2.5">
-              {info.intel.map((it) => (
-                <div key={it.id}>
-                  <p className="font-display text-[14px] font-semibold uppercase tracking-wide text-white">{it.title}</p>
-                  <p className="text-[13px] leading-relaxed text-white/75">{it.text}</p>
+        {/* Two columns on wide screens (the whole debrief fits a 720p screen
+            without sliding under the pinned buttons); one column below that. */}
+        <div className="mt-6 grid items-start gap-4 lg:grid-cols-2 lg:gap-5">
+          <div className="min-w-0 space-y-4">
+            {/* Stats */}
+            <div className="grid grid-cols-3 gap-2">
+              {[
+                { icon: Skull, label: 'Robots destroyed', value: info.kills.toLocaleString(), color: '#ff5a5f' },
+                { icon: Timer, label: 'Time', value: fmtTime(info.timeS), color: '#5cc8ff' },
+                { icon: Users, label: 'Times down', value: String(info.falls), color: '#ffb265' },
+              ].map((s) => (
+                <div key={s.label} className="flex flex-col items-center gap-1 px-2 py-2.5 text-center" style={{ borderRadius: SHAPE, background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)' }}>
+                  <s.icon className="h-4 w-4" style={{ color: s.color }} strokeWidth={2.2} />
+                  <span className="hud-num text-xl leading-none text-white">{s.value}</span>
+                  <span className="hud-label" style={{ fontSize: 8 }}>{s.label}</span>
                 </div>
               ))}
             </div>
-          </m.div>
-        )}
 
-        {/* Squad */}
-        <div className="mt-5">
-          <p className="hud-label mb-2" style={{ fontSize: 9 }}>{finale ? 'The Wardens' : 'The squad'}</p>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {CLASS_IDS.map((id) => {
-              const per = CAST[id];
-              const st = info.squad[id];
-              const Icon = CLASS_ICON[id];
-              const lbl = STATE_LABEL[st];
-              return (
-                <div key={id} className="flex items-start gap-2 p-2.5" style={{ borderRadius: '10px 2.5px', background: 'rgba(255,255,255,0.035)', border: `1px solid ${id === info.lead ? `${per.color}88` : 'rgba(255,255,255,0.07)'}`, opacity: st === 'lost' ? 0.6 : 1 }}>
-                  <Icon className="mt-0.5 h-4 w-4 flex-shrink-0" style={{ color: per.color }} strokeWidth={2} />
-                  <span className="min-w-0">
-                    <span className="font-display block text-[13px] font-semibold uppercase tracking-wide text-white">{per.callsign}</span>
-                    <span className="hud-label block" style={{ fontSize: 8, color: id === info.lead ? per.color : lbl.color }}>{id === info.lead ? 'You' : lbl.text}</span>
-                    {finale && <span className="mt-0.5 block text-[11px] leading-snug text-white/60">{info.fates?.[id] ?? FATE[st]}</span>}
-                  </span>
+            {/* What changed */}
+            {info.changes.length > 0 && (
+              <div className="p-4" style={{ borderRadius: SHAPE, background: 'rgba(255,178,101,0.07)', border: '1px solid rgba(255,178,101,0.25)' }}>
+                <p className="hud-label" style={{ fontSize: 9, color: '#ffb265' }}>Your choices</p>
+                <ul className="mt-2 space-y-1">
+                  {info.changes.map((c) => <li key={c} className="text-sm leading-snug text-white/85">{c}</li>)}
+                </ul>
+              </div>
+            )}
+
+            {/* New intel — what the chapter revealed about ARK and the masts */}
+            {info.intel && info.intel.length > 0 && (
+              <m.div className="p-4" style={{ borderRadius: SHAPE, background: 'rgba(92,200,255,0.06)', border: '1px solid rgba(92,200,255,0.25)' }}
+                initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.35, duration: 0.6 }}>
+                <p className="hud-label flex items-center gap-1.5" style={{ fontSize: 9, color: '#5cc8ff' }}>
+                  <FileText className="h-3 w-3" strokeWidth={2.4} /> {finale ? 'Final intel' : 'New intel · added to your dossier'}
+                </p>
+                <div className="mt-2 space-y-2.5">
+                  {info.intel.map((it) => (
+                    <div key={it.id}>
+                      <p className="font-display text-[14px] font-semibold uppercase tracking-wide text-white">{it.title}</p>
+                      <p className="text-[13px] leading-relaxed text-white/75">{it.text}</p>
+                    </div>
+                  ))}
                 </div>
-              );
-            })}
+              </m.div>
+            )}
+          </div>
+
+          <div className="min-w-0 space-y-4">
+            {!finale && squadBlock}
+
+            {/* Commendations */}
+            {info.commendations.length > 0 && (
+              <div>
+                <p className="hud-label mb-2" style={{ fontSize: 9, color: '#fbbf24' }}>Commendations</p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {info.commendations.map((c) => (
+                    <span key={c.name} className="flex min-w-0 items-center gap-2 px-3 py-2" style={{ borderRadius: '10px 2.5px', background: `${RARITY[c.rarity] ?? '#9ca3af'}1f`, border: `1px solid ${RARITY[c.rarity] ?? '#9ca3af'}66` }}>
+                      <Award className="h-4 w-4 flex-shrink-0" style={{ color: RARITY[c.rarity] }} strokeWidth={2.2} />
+                      <span className="min-w-0">
+                        <span className="font-display block text-[13px] font-semibold uppercase tracking-wide text-white">{c.name}</span>
+                        <span className="block text-[11px] leading-snug text-white/60">{c.description}</span>
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Next chapter */}
+            {info.next && !info.replay && (
+              <div className="p-4" style={{ borderRadius: SHAPE, background: 'rgba(46,232,180,0.06)', border: '1px solid rgba(46,232,180,0.25)' }}>
+                <p className="hud-label" style={{ fontSize: 9, color: '#2ee8b4' }}>Next · Chapter {info.next.number}</p>
+                <p className="font-display mt-1 text-2xl font-semibold uppercase leading-tight tracking-wide text-white">{info.next.title}</p>
+                <p className="font-hud text-[11px] uppercase tracking-[0.2em] text-white/50">{info.next.place}</p>
+                <p className="mt-2 text-sm leading-relaxed text-white/75">{info.next.briefing}</p>
+              </div>
+            )}
           </div>
         </div>
-
-        {/* Commendations */}
-        {info.commendations.length > 0 && (
-          <div className="mt-5 flex flex-wrap justify-center gap-2">
-            {info.commendations.map((c) => (
-              <span key={c.name} className="flex items-center gap-2 px-3 py-2" style={{ borderRadius: '10px 2.5px', background: `${RARITY[c.rarity] ?? '#9ca3af'}1f`, border: `1px solid ${RARITY[c.rarity] ?? '#9ca3af'}66` }}>
-                <Award className="h-4 w-4" style={{ color: RARITY[c.rarity] }} strokeWidth={2.2} />
-                <span>
-                  <span className="font-display block text-[13px] font-semibold uppercase tracking-wide text-white">{c.name}</span>
-                  <span className="block text-[11px] text-white/60">{c.description}</span>
-                </span>
-              </span>
-            ))}
-          </div>
-        )}
-
-        {/* Next chapter */}
-        {info.next && !info.replay && (
-          <div className="mt-6 p-4" style={{ borderRadius: SHAPE, background: 'rgba(46,232,180,0.06)', border: '1px solid rgba(46,232,180,0.25)' }}>
-            <p className="hud-label" style={{ fontSize: 9, color: '#2ee8b4' }}>Next · Chapter {info.next.number}</p>
-            <p className="font-display mt-1 text-2xl font-semibold uppercase tracking-wide text-white">{info.next.title}</p>
-            <p className="font-hud text-[11px] uppercase tracking-[0.2em] text-white/50">{info.next.place}</p>
-            <p className="mt-2 text-sm leading-relaxed text-white/75">{info.next.briefing}</p>
-          </div>
-        )}
+        {finale && <div className="mt-4">{squadBlock}</div>}
 
         {finale && info.freePlayUnlocked && (
           <p className="mt-5 text-center text-sm text-emerald-200">Survival unlocked — Solo now opens classic endless-wave survival on any map, just like before. The story stays one tap away for replays.</p>
@@ -188,7 +219,7 @@ export default function StoryChapterEnd({ info, onContinue, onMenu }: { info: Ch
 
         {/* Actions stay pinned to the bottom edge so they never sit below the fold. */}
         <div
-          className="sticky bottom-0 -mx-5 mt-7 flex flex-wrap justify-center gap-3 px-5 pb-5 pt-6"
+          className="sticky bottom-0 -mx-5 mt-5 flex flex-wrap justify-center gap-3 px-5 pb-5 pt-6"
           style={{ background: 'linear-gradient(to top, rgba(2,6,5,0.98) 55%, rgba(2,6,5,0))' }}
         >
           {info.next && !info.replay && (

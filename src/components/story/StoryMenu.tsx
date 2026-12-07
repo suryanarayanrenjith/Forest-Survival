@@ -16,7 +16,7 @@
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Award, BookOpen, Check, ChevronDown, Clock, Cpu, Crosshair, FileText, Lock, Map as MapIcon, Play, RotateCcw, ScrollText, Shield,
-  Skull, Trash2, Unlock,
+  Skull, Trash2, Unlock, Volume2,
   type LucideIcon,
 } from 'lucide-react';
 import type { SquadState } from '../../story/storyTypes';
@@ -30,7 +30,8 @@ import {
   type TimeOfDay,
 } from '../MenuKit';
 import { MENU_RADIUS, MENU_TILE } from '../menuTokens';
-import { CAST } from '../../story/storyCast';
+import { CAST, VOICE_SAMPLES } from '../../story/storyCast';
+import { storyVoice } from '../../story/storyVoice';
 import { CHAPTERS, CAMPAIGN_TITLE } from '../../story/storyChapters';
 import { chapterIntel, chapterRecap, fillTokens, squadStatusLabel } from '../../story/storyLogic';
 import {
@@ -180,7 +181,7 @@ export default function StoryMenu({ isAuthenticated, selectedCharacter, onSelect
     <div className="relative w-full h-dvh overflow-hidden">
       <MenuBackButton onClick={onBack} />
       <div ref={scrollRef} className="m-safe relative z-20 h-dvh overflow-y-auto">
-        <div className={`flex flex-col items-center max-w-2xl mx-auto ${IS_TOUCH ? 'px-4 pt-16 pb-36' : 'px-4 pt-20 pb-40'}`}>
+        <div className={`flex flex-col items-center max-w-2xl xl:max-w-5xl mx-auto ${IS_TOUCH ? 'px-4 pt-16 pb-36' : 'px-4 pt-20 pb-40'}`}>
           <MenuScreenHeader
             eyebrow="Solo Campaign"
             title={CAMPAIGN_TITLE}
@@ -191,7 +192,7 @@ export default function StoryMenu({ isAuthenticated, selectedCharacter, onSelect
 
           {!isAuthenticated && (
             <p className="font-hud mb-4 w-full px-3 py-2 text-center text-[11px] text-amber-100/90"
-              style={{ borderRadius: MENU_RADIUS, background: 'rgba(245,158,11,0.12)', border: '1px solid rgba(245,158,11,0.35)' }}>
+              style={{ borderRadius: MENU_RADIUS, background: 'rgba(28,19,5,0.82)', border: '1px solid rgba(245,158,11,0.4)' }}>
               Playing as a guest — your story lasts until you close this tab. Sign in to save it to your account.
             </p>
           )}
@@ -258,251 +259,273 @@ export default function StoryMenu({ isAuthenticated, selectedCharacter, onSelect
               )}
             </MenuSection>
 
-            {/* ── Chapter ── */}
-            <MenuSection title={replaying ? 'Chapter replay' : slot ? 'Next chapter' : 'Chapter one'} accent="emerald">
-              <div className="flex gap-3">
-                <span className="flex h-12 w-12 flex-shrink-0 items-center justify-center border border-emerald-300/25" style={{ borderRadius: MENU_RADIUS, background: 'rgba(52,211,153,0.1)' }}>
-                  <span className="font-display text-2xl font-bold text-emerald-200">{chapter.number}</span>
-                </span>
-                <span className="min-w-0">
-                  <span className="font-display block text-xl font-semibold uppercase tracking-wide text-white">{chapter.title}</span>
-                  <span className="font-hud flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10.5px] uppercase tracking-[0.15em] text-white/50">
-                    <span className="flex items-center gap-1"><MapIcon className="h-3 w-3" />{map.name}</span>
-                    <span className="flex items-center gap-1"><Clock className="h-3 w-3" />{timeOfDay === 'auto' ? hourLabel(chapter.hour) : timeOfDay}</span>
+            {/* Desktop: the story on the left, your setup on the right. */}
+            <div className="grid gap-4 xl:grid-cols-[minmax(0,1.12fr)_minmax(0,1fr)] xl:items-start">
+            <div className="contents xl:block xl:min-w-0 xl:space-y-4">
+            <div className="order-1 empty:hidden">
+              {/* ── Chapter ── */}
+              <MenuSection title={replaying ? 'Chapter replay' : slot ? 'Next chapter' : 'Chapter one'} accent="emerald">
+                <div className="flex gap-3">
+                  <span className="flex h-12 w-12 flex-shrink-0 items-center justify-center border border-emerald-300/25" style={{ borderRadius: MENU_RADIUS, background: 'rgba(52,211,153,0.1)' }}>
+                    <span className="font-display text-2xl font-bold text-emerald-200">{chapter.number}</span>
                   </span>
-                  <span className="mt-1.5 block text-[12.5px] leading-relaxed text-white/75">{briefing}</span>
-                </span>
-              </div>
-              {slot && (slot.done.length > 0 || slot.completed) && (
-                <div className="mt-3 border-t border-white/[0.07] pt-3">
-                  <p className="hud-label mb-2" style={{ fontSize: 8.5 }}>Replay a finished chapter (doesn’t change your save)</p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {!slot.completed && (
-                      <button type="button" onClick={() => setReplay(null)}
-                        className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold"
-                        style={{ borderRadius: '7px 2px', background: replay === null ? 'rgba(52,211,153,0.2)' : 'rgba(255,255,255,0.05)', border: `1px solid ${replay === null ? '#34d399' : 'rgba(255,255,255,0.1)'}`, color: '#e7fff5' }}>
-                        <Play className="h-3 w-3" /> Continue story
-                      </button>
-                    )}
-                    {CHAPTERS.map((c, i) => (slot.done.includes(i) || slot.completed) && (
-                      <button key={c.id} type="button" onClick={() => setReplay(i)}
-                        className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white/80"
-                        style={{ borderRadius: '7px 2px', background: replay === i ? 'rgba(52,211,153,0.2)' : 'rgba(255,255,255,0.05)', border: `1px solid ${replay === i ? '#34d399' : 'rgba(255,255,255,0.1)'}` }}>
-                        <RotateCcw className="h-3 w-3" /> {c.number} · {c.title}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </MenuSection>
-
-            {/* ── The story so far ── */}
-            {recaps.length > 0 && (
-              <MenuSection title={`The story so far · ${recaps.length} of ${CHAPTERS.length} chapters`} accent="emerald">
-                <div className="space-y-3">
-                  {(recapAll ? recaps : recaps.slice(-1)).map((r) => (
-                    <div key={r.id} className="flex gap-3">
-                      <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center border border-emerald-300/20"
-                        style={{ borderRadius: '8px 2px', background: 'rgba(52,211,153,0.08)' }}>
-                        <span className="font-display text-[13px] font-bold text-emerald-200/90">{r.number}</span>
-                      </span>
-                      <span className="min-w-0">
-                        <span className="font-display block text-[13px] font-semibold uppercase tracking-wide text-white/90">{r.title}</span>
-                        <span className="mt-0.5 block text-[12px] leading-relaxed text-white/65">{r.text}</span>
-                      </span>
-                    </div>
-                  ))}
-                </div>
-                {recaps.length > 1 && (
-                  <button type="button" onClick={() => setRecapAll((v) => !v)}
-                    className="mt-3 flex items-center gap-1.5 px-2.5 py-1 text-[10.5px] font-bold uppercase tracking-[0.14em] text-white/70 hover:text-white"
-                    style={{ borderRadius: '7px 2px', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}>
-                    {recapAll ? <ChevronDown className="h-3 w-3 rotate-180" strokeWidth={2.4} /> : <ScrollText className="h-3 w-3" strokeWidth={2.4} />}
-                    {recapAll ? 'Only the last chapter' : `Read it from the beginning (${recaps.length} chapters)`}
-                  </button>
-                )}
-              </MenuSection>
-            )}
-
-            {/* ── Your Warden: chosen once, locked for the story ── */}
-            {!slot ? (
-              <MenuSection title="Choose your Warden" accent="emerald" innerRef={pickerRef}>
-                <div className="grid grid-cols-4 gap-2">
-                  {CLASS_IDS.map((id) => {
-                    const per = CAST[id];
-                    const Icon = CLASS_ICON[id];
-                    const on = id === pick;
-                    return (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => setPick(id)}
-                        title={per.role}
-                        aria-pressed={on}
-                        className="relative flex flex-col items-center justify-center gap-1 border px-1 py-2.5 transition-all duration-200 hover:-translate-y-0.5"
-                        style={{
-                          borderRadius: MENU_RADIUS,
-                          borderColor: on ? `${per.color}cc` : 'rgba(255,255,255,0.08)',
-                          background: on ? `${per.color}24` : 'rgba(255,255,255,0.03)',
-                        }}
-                      >
-                        <Icon className="h-5 w-5" style={{ color: on ? per.color : '#9ca3af' }} strokeWidth={1.9} />
-                        <span className="font-display text-[12px] font-semibold uppercase tracking-wide text-white">{per.callsign}</span>
-                        <span className="font-hud text-[9px] text-white/45">{per.role.split(' · ')[1]}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <WardenCard id={pick} />
-                <p className="font-hud mt-3 flex items-start gap-2 text-[11px] leading-snug text-amber-100/80">
-                  <Lock className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" strokeWidth={2.2} />
-                  You play this Warden for the whole story — every scene, choice and ending is told from their side. To play as someone else, start a new story in another slot or restart this one.
-                </p>
-              </MenuSection>
-            ) : (
-              <MenuSection title="Your Warden · locked for this story" accent="emerald">
-                <WardenCard id={slot.protagonist} locked />
-                <div className="mt-3 border-t border-white/[0.07] pt-3">
-                  <p className="hud-label mb-2" style={{ fontSize: 8.5 }}>The squad</p>
-                  <div className={`grid gap-1.5 ${IS_TOUCH ? 'grid-cols-2' : 'grid-cols-4'}`}>
-                    {CLASS_IDS.filter((id) => id !== slot.protagonist).map((id) => {
-                      const per = CAST[id];
-                      const Icon = CLASS_ICON[id];
-                      const st = slot.squad[id];
-                      return (
-                        <div key={id} className="flex items-center gap-2 px-2 py-1.5" title={per.name}
-                          style={{ borderRadius: '8px 2px', background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.06)', opacity: st === 'lost' ? 0.55 : 1 }}>
-                          <Icon className="h-4 w-4 flex-shrink-0" style={{ color: st === 'missing' ? '#6b7280' : per.color }} strokeWidth={2} />
-                          <span className="min-w-0">
-                            <span className="font-display block truncate text-[11.5px] font-semibold uppercase tracking-wide text-white/90">{per.callsign}</span>
-                            <span className="hud-label block" style={{ fontSize: 7.5, color: STATUS_COLOR[st] }}>{squadStatusLabel(st, slot.team.includes(id))}</span>
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] pt-3">
-                  <p className="font-hud text-[10.5px] text-white/45">Want a different Warden? Restart the story from Chapter 1.</p>
-                  {confirmRestart ? (
-                    <span className="flex items-center gap-1.5">
-                      <button type="button" onClick={restartStory}
-                        className="px-2.5 py-1 text-[10.5px] font-bold uppercase tracking-[0.14em] text-rose-100"
-                        style={{ borderRadius: '7px 2px', background: 'rgba(244,63,94,0.25)', border: '1px solid rgba(244,63,94,0.5)' }}>
-                        Erase &amp; restart
-                      </button>
-                      <button type="button" onClick={() => setConfirmRestart(false)}
-                        className="px-2.5 py-1 text-[10.5px] font-bold uppercase tracking-[0.14em] text-white/65">
-                        Cancel
-                      </button>
+                  <span className="min-w-0">
+                    <span className="font-display block text-xl font-semibold uppercase tracking-wide text-white">{chapter.title}</span>
+                    <span className="font-hud flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10.5px] uppercase tracking-[0.15em] text-white/50">
+                      <span className="flex items-center gap-1"><MapIcon className="h-3 w-3" />{map.name}</span>
+                      <span className="flex items-center gap-1"><Clock className="h-3 w-3" />{timeOfDay === 'auto' ? hourLabel(chapter.hour) : timeOfDay}</span>
                     </span>
-                  ) : (
-                    <button type="button" onClick={() => setConfirmRestart(true)}
-                      className="flex items-center gap-1.5 px-2.5 py-1 text-[10.5px] font-bold uppercase tracking-[0.14em] text-white/75 hover:text-white"
-                      style={{ borderRadius: '7px 2px', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.12)' }}>
-                      <RotateCcw className="h-3 w-3" strokeWidth={2.4} /> Restart story
-                    </button>
-                  )}
+                    <span className="mt-1.5 block text-[12.5px] leading-relaxed text-white/75">{briefing}</span>
+                  </span>
                 </div>
-                {confirmRestart && (
-                  <p className="font-hud mt-2 text-[10.5px] text-rose-200/80">This erases this slot’s chapters and choices. Commendations you have earned are kept.</p>
+                {slot && (slot.done.length > 0 || slot.completed) && (
+                  <div className="mt-3 border-t border-white/[0.07] pt-3">
+                    <p className="hud-label mb-2" style={{ fontSize: 8.5 }}>Replay a finished chapter (doesn’t change your save)</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {!slot.completed && (
+                        <button type="button" onClick={() => setReplay(null)}
+                          className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold"
+                          style={{ borderRadius: '7px 2px', background: replay === null ? 'rgba(52,211,153,0.2)' : 'rgba(255,255,255,0.05)', border: `1px solid ${replay === null ? '#34d399' : 'rgba(255,255,255,0.1)'}`, color: '#e7fff5' }}>
+                          <Play className="h-3 w-3" /> Continue story
+                        </button>
+                      )}
+                      {CHAPTERS.map((c, i) => (slot.done.includes(i) || slot.completed) && (
+                        <button key={c.id} type="button" onClick={() => setReplay(i)}
+                          className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white/80"
+                          style={{ borderRadius: '7px 2px', background: replay === i ? 'rgba(52,211,153,0.2)' : 'rgba(255,255,255,0.05)', border: `1px solid ${replay === i ? '#34d399' : 'rgba(255,255,255,0.1)'}` }}>
+                          <RotateCcw className="h-3 w-3" /> {c.number} · {c.title}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 )}
               </MenuSection>
-            )}
+            </div>
 
-            {/* ── Difficulty ── */}
-            <MenuSection title="Difficulty" accent="emerald">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {DIFFICULTIES.map((d) => {
-                  const Icon = d.icon;
-                  const active = difficulty === d.key;
-                  return (
-                    <MenuOptionCard key={d.key} active={active} color={d.color} onClick={() => setDifficulty(d.key)}>
-                      <Icon className="w-5 h-5 mb-1.5" style={{ color: active ? d.color : '#9ca3af' }} strokeWidth={2} />
-                      <span className={`font-hud text-xs font-bold ${active ? 'text-white' : 'text-white/75'}`}>{d.label}</span>
-                      <span className="font-hud text-[10px] text-white/45">{d.desc}</span>
-                    </MenuOptionCard>
-                  );
-                })}
-              </div>
-            </MenuSection>
-
-            <AtmosphereSection value={timeOfDay} onChange={setTimeOfDay} accent="emerald" />
-            <p className="font-hud -mt-2 px-1 text-[10.5px] text-white/50" style={{ textShadow: '0 1px 2px rgba(0,0,0,0.8)' }}>
-              Auto lets each chapter set its own hour and weather — dawn in the forest, a sandstorm in the canyon, a blizzard on the tundra.
-            </p>
-
-            {/* ── Intel dossier: the mystery, as this story has uncovered it ── */}
-            {slot && (
-              <MenuSection title={`Intel · ${intel.length} / ${INTEL_TOTAL}`} accent="emerald">
-                {intel.length === 0 ? (
-                  <p className="font-hud flex items-center gap-2 text-[11px] text-white/50">
-                    <Lock className="h-3.5 w-3.5 flex-shrink-0" strokeWidth={2.2} />
-                    Nothing on file yet. Finish Chapter 1 to open the dossier on ARK-07 and its masts.
-                  </p>
-                ) : (
-                  <div className={`grid gap-2 ${IS_TOUCH ? 'grid-cols-1' : 'grid-cols-2'}`}>
-                    {intel.map((it) => (
-                      <div key={it.id} className="p-2.5" style={{ borderRadius: '10px 2.5px', background: 'rgba(92,200,255,0.05)', border: '1px solid rgba(92,200,255,0.18)' }}>
-                        <span className="flex items-center gap-1.5">
-                          <FileText className="h-3.5 w-3.5 flex-shrink-0 text-sky-300/80" strokeWidth={2.2} />
-                          <span className="font-display truncate text-[12.5px] font-semibold uppercase tracking-wide text-white">{it.title}</span>
-                          <span className="hud-label ml-auto flex-shrink-0" style={{ fontSize: 7.5 }}>Ch {it.chapter}</span>
+            <div className="order-3 empty:hidden">
+              {/* ── The story so far ── */}
+              {recaps.length > 0 && (
+                <MenuSection title={`The story so far · ${recaps.length} of ${CHAPTERS.length} chapters`} accent="emerald">
+                  <div className="space-y-3">
+                    {(recapAll ? recaps : recaps.slice(-1)).map((r) => (
+                      <div key={r.id} className="flex gap-3">
+                        <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center border border-emerald-300/20"
+                          style={{ borderRadius: '8px 2px', background: 'rgba(52,211,153,0.08)' }}>
+                          <span className="font-display text-[13px] font-bold text-emerald-200/90">{r.number}</span>
                         </span>
-                        <span className="mt-1 block text-[11.5px] leading-snug text-white/65">{it.text}</span>
+                        <span className="min-w-0">
+                          <span className="font-display block text-[13px] font-semibold uppercase tracking-wide text-white/90">{r.title}</span>
+                          <span className="mt-0.5 block text-[12px] leading-relaxed text-white/65">{r.text}</span>
+                        </span>
                       </div>
                     ))}
                   </div>
-                )}
-                {intel.length > 0 && intel.length < INTEL_TOTAL && nextIntelChapter !== null && (
-                  <p className="font-hud mt-2.5 flex items-center gap-1.5 text-[10.5px] text-white/40">
-                    <Lock className="h-3 w-3" strokeWidth={2.2} /> {INTEL_TOTAL - intel.length} more classified — the next opens when you finish Chapter {nextIntelChapter}.
+                  {recaps.length > 1 && (
+                    <button type="button" onClick={() => setRecapAll((v) => !v)}
+                      className="mt-3 flex items-center gap-1.5 px-2.5 py-1 text-[10.5px] font-bold uppercase tracking-[0.14em] text-white/70 hover:text-white"
+                      style={{ borderRadius: '7px 2px', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}>
+                      {recapAll ? <ChevronDown className="h-3 w-3 rotate-180" strokeWidth={2.4} /> : <ScrollText className="h-3 w-3" strokeWidth={2.4} />}
+                      {recapAll ? 'Only the last chapter' : `Read it from the beginning (${recaps.length} chapters)`}
+                    </button>
+                  )}
+                </MenuSection>
+              )}
+            </div>
+
+            <div className="order-6 empty:hidden">
+              {/* ── Intel dossier: the mystery, as this story has uncovered it ── */}
+              {slot && (
+                <MenuSection title={`Intel · ${intel.length} / ${INTEL_TOTAL}`} accent="emerald">
+                  {intel.length === 0 ? (
+                    <p className="font-hud flex items-center gap-2 text-[11px] text-white/50">
+                      <Lock className="h-3.5 w-3.5 flex-shrink-0" strokeWidth={2.2} />
+                      Nothing on file yet. Finish Chapter 1 to open the dossier on ARK-07 and its masts.
+                    </p>
+                  ) : (
+                    <div className={`grid gap-2 ${IS_TOUCH ? 'grid-cols-1' : 'grid-cols-2'}`}>
+                      {intel.map((it) => (
+                        <div key={it.id} className="p-2.5" style={{ borderRadius: '10px 2.5px', background: 'rgba(92,200,255,0.05)', border: '1px solid rgba(92,200,255,0.18)' }}>
+                          <span className="flex items-center gap-1.5">
+                            <FileText className="h-3.5 w-3.5 flex-shrink-0 text-sky-300/80" strokeWidth={2.2} />
+                            <span className="font-display truncate text-[12.5px] font-semibold uppercase tracking-wide text-white">{it.title}</span>
+                            <span className="hud-label ml-auto flex-shrink-0" style={{ fontSize: 7.5 }}>Ch {it.chapter}</span>
+                          </span>
+                          <span className="mt-1 block text-[11.5px] leading-snug text-white/65">{it.text}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {intel.length > 0 && intel.length < INTEL_TOTAL && nextIntelChapter !== null && (
+                    <p className="font-hud mt-2.5 flex items-center gap-1.5 text-[10.5px] text-white/40">
+                      <Lock className="h-3 w-3" strokeWidth={2.2} /> {INTEL_TOTAL - intel.length} more classified — the next opens when you finish Chapter {nextIntelChapter}.
+                    </p>
+                  )}
+                </MenuSection>
+              )}
+            </div>
+
+            <div className="order-7 empty:hidden">
+              {/* ── Commendations ── */}
+              <MenuSection title={`Commendations · ${commendCount} / ${COMMENDATIONS.length}`} accent="emerald">
+                <div className={`grid gap-1.5 ${IS_TOUCH ? 'grid-cols-2' : 'grid-cols-3'}`}>
+                  {COMMENDATIONS.map((c) => {
+                    const got = hasCommendation(profile, c.id);
+                    return (
+                      <div key={c.id} className="flex items-start gap-2 p-2" title={c.description}
+                        style={{ borderRadius: '8px 2px', background: got ? `${RARITY[c.rarity]}17` : 'rgba(255,255,255,0.025)', border: `1px solid ${got ? `${RARITY[c.rarity]}55` : 'rgba(255,255,255,0.06)'}` }}>
+                        {got
+                          ? <Award className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" style={{ color: RARITY[c.rarity] }} strokeWidth={2.2} />
+                          : <Lock className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-white/25" strokeWidth={2.2} />}
+                        <span className="min-w-0">
+                          <span className={`font-display block truncate text-[11.5px] font-semibold uppercase tracking-wide ${got ? 'text-white' : 'text-white/40'}`}>{c.name}</span>
+                          <span className="block text-[10px] leading-snug text-white/40">{c.description}</span>
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </MenuSection>
+            </div>
+            </div>
+            <div className="contents xl:block xl:min-w-0 xl:space-y-4">
+            <div className="order-2 empty:hidden">
+              {/* ── Your Warden: chosen once, locked for the story ── */}
+              {!slot ? (
+                <MenuSection title="Choose your Warden" accent="emerald" innerRef={pickerRef}>
+                  <div className="grid grid-cols-4 gap-2">
+                    {CLASS_IDS.map((id) => {
+                      const per = CAST[id];
+                      const Icon = CLASS_ICON[id];
+                      const on = id === pick;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setPick(id)}
+                          title={per.role}
+                          aria-pressed={on}
+                          className="relative flex flex-col items-center justify-center gap-1 border px-1 py-2.5 transition-all duration-200 hover:-translate-y-0.5"
+                          style={{
+                            borderRadius: MENU_RADIUS,
+                            borderColor: on ? `${per.color}cc` : 'rgba(255,255,255,0.08)',
+                            background: on ? `${per.color}24` : 'rgba(255,255,255,0.03)',
+                          }}
+                        >
+                          <Icon className="h-5 w-5" style={{ color: on ? per.color : '#9ca3af' }} strokeWidth={1.9} />
+                          <span className="font-display text-[12px] font-semibold uppercase tracking-wide text-white">{per.callsign}</span>
+                          <span className="font-hud text-[9px] text-white/45">{per.role.split(' · ')[1]}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <WardenCard id={pick} />
+                  <p className="font-hud mt-3 flex items-start gap-2 text-[11px] leading-snug text-amber-100/80">
+                    <Lock className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" strokeWidth={2.2} />
+                    You play this Warden for the whole story — every scene, choice and ending is told from their side. To play as someone else, start a new story in another slot or restart this one.
                   </p>
+                </MenuSection>
+              ) : (
+                <MenuSection title="Your Warden · locked for this story" accent="emerald">
+                  <WardenCard id={slot.protagonist} locked />
+                  <div className="mt-3 border-t border-white/[0.07] pt-3">
+                    <p className="hud-label mb-2" style={{ fontSize: 8.5 }}>The squad</p>
+                    <div className={`grid gap-1.5 ${IS_TOUCH ? 'grid-cols-2' : 'grid-cols-4'}`}>
+                      {CLASS_IDS.filter((id) => id !== slot.protagonist).map((id) => {
+                        const per = CAST[id];
+                        const Icon = CLASS_ICON[id];
+                        const st = slot.squad[id];
+                        return (
+                          <div key={id} className="flex items-center gap-2 px-2 py-1.5" title={per.name}
+                            style={{ borderRadius: '8px 2px', background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.06)', opacity: st === 'lost' ? 0.55 : 1 }}>
+                            <Icon className="h-4 w-4 flex-shrink-0" style={{ color: st === 'missing' ? '#6b7280' : per.color }} strokeWidth={2} />
+                            <span className="min-w-0">
+                              <span className="font-display block truncate text-[11.5px] font-semibold uppercase tracking-wide text-white/90">{per.callsign}</span>
+                              <span className="hud-label block" style={{ fontSize: 7.5, color: STATUS_COLOR[st] }}>{squadStatusLabel(st, slot.team.includes(id))}</span>
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] pt-3">
+                    <p className="font-hud text-[10.5px] text-white/45">Want a different Warden? Restart the story from Chapter 1.</p>
+                    {confirmRestart ? (
+                      <span className="flex items-center gap-1.5">
+                        <button type="button" onClick={restartStory}
+                          className="px-2.5 py-1 text-[10.5px] font-bold uppercase tracking-[0.14em] text-rose-100"
+                          style={{ borderRadius: '7px 2px', background: 'rgba(244,63,94,0.25)', border: '1px solid rgba(244,63,94,0.5)' }}>
+                          Erase &amp; restart
+                        </button>
+                        <button type="button" onClick={() => setConfirmRestart(false)}
+                          className="px-2.5 py-1 text-[10.5px] font-bold uppercase tracking-[0.14em] text-white/65">
+                          Cancel
+                        </button>
+                      </span>
+                    ) : (
+                      <button type="button" onClick={() => setConfirmRestart(true)}
+                        className="flex items-center gap-1.5 px-2.5 py-1 text-[10.5px] font-bold uppercase tracking-[0.14em] text-white/75 hover:text-white"
+                        style={{ borderRadius: '7px 2px', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.12)' }}>
+                        <RotateCcw className="h-3 w-3" strokeWidth={2.4} /> Restart story
+                      </button>
+                    )}
+                  </div>
+                  {confirmRestart && (
+                    <p className="font-hud mt-2 text-[10.5px] text-rose-200/80">This erases this slot’s chapters and choices. Commendations you have earned are kept.</p>
+                  )}
+                </MenuSection>
+              )}
+            </div>
+
+            <div className="order-4 empty:hidden">
+              {/* ── Difficulty ── */}
+              <MenuSection title="Difficulty" accent="emerald">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {DIFFICULTIES.map((d) => {
+                    const Icon = d.icon;
+                    const active = difficulty === d.key;
+                    return (
+                      <MenuOptionCard key={d.key} active={active} color={d.color} onClick={() => setDifficulty(d.key)}>
+                        <Icon className="w-5 h-5 mb-1.5" style={{ color: active ? d.color : '#9ca3af' }} strokeWidth={2} />
+                        <span className={`font-hud text-xs font-bold ${active ? 'text-white' : 'text-white/75'}`}>{d.label}</span>
+                        <span className="font-hud text-[10px] text-white/45">{d.desc}</span>
+                      </MenuOptionCard>
+                    );
+                  })}
+                </div>
+              </MenuSection>
+            </div>
+
+            <div className="order-5 space-y-2 empty:hidden">
+              <AtmosphereSection value={timeOfDay} onChange={setTimeOfDay} accent="emerald" />
+              <p className="font-hud -mt-2 px-1 text-[10.5px] text-white/50" style={{ textShadow: '0 1px 2px rgba(0,0,0,0.8)' }}>
+                Auto lets each chapter set its own hour and weather — dawn in the forest, a sandstorm in the canyon, a blizzard on the tundra.
+              </p>
+            </div>
+
+            <div className="order-8 empty:hidden">
+              {/* ── Survival (classic endless waves) ── */}
+              <MenuSection title="Survival" accent="emerald">
+                {profile.freePlay ? (
+                  <button type="button" onClick={onFreePlay} className="flex w-full items-center gap-3 p-1 text-left">
+                    <Unlock className="h-6 w-6 text-emerald-300" strokeWidth={2} />
+                    <span>
+                      <span className="font-display block text-lg font-semibold uppercase tracking-wide text-white">Play Survival</span>
+                      <span className="font-hud block text-[11px] text-white/55">Classic endless robot waves on any of the eight maps, exactly as before — Solo now opens it first.</span>
+                    </span>
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-3 p-1 opacity-70">
+                    <Lock className="h-6 w-6 text-white/40" strokeWidth={2} />
+                    <span>
+                      <span className="font-display block text-lg font-semibold uppercase tracking-wide text-white/70">Locked</span>
+                      <span className="font-hud block text-[11px] text-white/50">Finish Chapter 12 to unlock classic Survival — endless waves on any map.</span>
+                    </span>
+                  </div>
                 )}
               </MenuSection>
-            )}
-
-            {/* ── Commendations ── */}
-            <MenuSection title={`Commendations · ${commendCount} / ${COMMENDATIONS.length}`} accent="emerald">
-              <div className={`grid gap-1.5 ${IS_TOUCH ? 'grid-cols-2' : 'grid-cols-3'}`}>
-                {COMMENDATIONS.map((c) => {
-                  const got = hasCommendation(profile, c.id);
-                  return (
-                    <div key={c.id} className="flex items-start gap-2 p-2" title={c.description}
-                      style={{ borderRadius: '8px 2px', background: got ? `${RARITY[c.rarity]}17` : 'rgba(255,255,255,0.025)', border: `1px solid ${got ? `${RARITY[c.rarity]}55` : 'rgba(255,255,255,0.06)'}` }}>
-                      {got
-                        ? <Award className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" style={{ color: RARITY[c.rarity] }} strokeWidth={2.2} />
-                        : <Lock className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-white/25" strokeWidth={2.2} />}
-                      <span className="min-w-0">
-                        <span className={`font-display block truncate text-[11.5px] font-semibold uppercase tracking-wide ${got ? 'text-white' : 'text-white/40'}`}>{c.name}</span>
-                        <span className="block text-[10px] leading-snug text-white/40">{c.description}</span>
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </MenuSection>
-
-            {/* ── Survival (classic endless waves) ── */}
-            <MenuSection title="Survival" accent="emerald">
-              {profile.freePlay ? (
-                <button type="button" onClick={onFreePlay} className="flex w-full items-center gap-3 p-1 text-left">
-                  <Unlock className="h-6 w-6 text-emerald-300" strokeWidth={2} />
-                  <span>
-                    <span className="font-display block text-lg font-semibold uppercase tracking-wide text-white">Play Survival</span>
-                    <span className="font-hud block text-[11px] text-white/55">Classic endless robot waves on any of the eight maps, exactly as before — Solo now opens it first.</span>
-                  </span>
-                </button>
-              ) : (
-                <div className="flex items-center gap-3 p-1 opacity-70">
-                  <Lock className="h-6 w-6 text-white/40" strokeWidth={2} />
-                  <span>
-                    <span className="font-display block text-lg font-semibold uppercase tracking-wide text-white/70">Locked</span>
-                    <span className="font-hud block text-[11px] text-white/50">Finish Chapter 12 to unlock classic Survival — endless waves on any map.</span>
-                  </span>
-                </div>
-              )}
-            </MenuSection>
+            </div>
+            </div>
+            </div>
           </div>
 
           <MenuFootnote>Version 2.0 · Story Campaign</MenuFootnote>
@@ -530,9 +553,23 @@ function WardenCard({ id, locked = false }: { id: ClassId; locked?: boolean }) {
           </span>
         )}
       </span>
-      <span className="min-w-0">
-        <span className="font-display block text-[15px] font-semibold uppercase tracking-wide" style={{ color: per.color }}>
-          {per.name} <span className="text-white/50">· {per.callsign}</span>
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center justify-between gap-2">
+          <span className="font-display block min-w-0 text-[15px] font-semibold uppercase tracking-wide" style={{ color: per.color }}>
+            {per.name} <span className="text-white/50">· {per.callsign}</span>
+          </span>
+          {storyVoice.enabled && (
+            <button
+              type="button"
+              onClick={() => storyVoice.speak(-20, id, VOICE_SAMPLES[id])}
+              title={`Hear ${per.callsign}`}
+              aria-label={`Hear ${per.callsign}'s voice`}
+              className="font-hud flex flex-shrink-0 items-center gap-1 px-2 py-[3px] text-[9.5px] font-bold uppercase tracking-[0.14em] text-white/70 transition-colors hover:text-white"
+              style={{ borderRadius: '7px 2px', background: `${per.color}1a`, border: `1px solid ${per.color}55` }}
+            >
+              <Volume2 className="h-3 w-3" style={{ color: per.color }} strokeWidth={2.4} /> Voice
+            </button>
+          )}
         </span>
         <span className="font-hud block text-[10px] uppercase tracking-[0.18em] text-white/45">{per.role}</span>
         <span className="mt-1 block text-[12px] leading-relaxed text-white/70">{per.bio}</span>

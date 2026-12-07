@@ -6,6 +6,7 @@ import { api } from '../../convex/_generated/api';
 import { detectIsTouch } from '../hooks/useDeviceInfo';
 import MenuShell from './MenuShell';
 import UserAvatar from './UserAvatar';
+import { useHideMusicButton } from '../utils/musicButtonVisibility';
 
 /**
  * Global leaderboard — best players first, ranked by composite account XP
@@ -150,6 +151,7 @@ interface LeaderboardMenuProps {
 /** Standalone modal wrapper (Main Menu entry). */
 const LeaderboardMenu = ({ onClose }: LeaderboardMenuProps) => {
   const isTouch = detectIsTouch();
+  useHideMusicButton(isTouch);
   return createPortal(
     <div
       className={isTouch

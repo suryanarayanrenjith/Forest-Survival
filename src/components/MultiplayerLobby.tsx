@@ -27,6 +27,7 @@ type PlayerKickedMsg = Extract<NetworkMessage, { type: 'player_kicked' }>;
 import { MAP_CONFIGS, type MapType } from '../utils/MapSystem';
 import { CHARACTER_ABILITIES } from '../utils/CharacterAbilityRegistry';
 import { ABILITY_ICONS } from './abilityIcons';
+import { useHideMusicButton } from '../utils/musicButtonVisibility';
 
 interface CharacterDef {
   id: ModelClassId;
@@ -742,6 +743,7 @@ const MultiplayerLobby = ({ onStartGame, onBack, existingManager = null }: Multi
   // is rendered statically at App level (outside the menu transition), so
   // the backdrop can't drift while this screen slides in/out.
   const isTouch = detectIsTouch();
+  useHideMusicButton(isTouch);
   const backdrop = isTouch
     ? 'm-safe fixed inset-0 z-50 flex flex-col overflow-y-auto menu-overlay-in'
     : 'fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto menu-overlay-in';

@@ -3,8 +3,10 @@ import {
   Settings, X, Gamepad2, Volume2, SlidersHorizontal, Monitor, Wind, Zap,
   Crosshair, Target, RotateCcw, Music, MousePointer2, Move, ChevronRight,
   Eye, Activity, Skull, Check, Headphones, Sparkles, Hand, Bone, Flame, Terminal, Navigation,
-  Maximize, Moon, Aperture, Wand2, Trees, Users, Gauge, Cpu, type LucideIcon,
+  Maximize, Moon, Aperture, Wand2, Trees, Users, Gauge, Cpu, Mic, Radio, Play, type LucideIcon,
 } from 'lucide-react';
+import { storyVoice, type VoiceKey } from '../story/storyVoice';
+import { CAST, VOICE_SAMPLES } from '../story/storyCast';
 import { soundManager } from '../utils/SoundManager';
 import {
   gameSettingsManager, GRAPHICS_LIMITS, FPS_CAP_OPTIONS,
@@ -14,6 +16,7 @@ import { detectHardwareTier } from '../utils/hardwareDetect';
 import { detectIsTouch } from '../hooks/useDeviceInfo';
 import KeyBindingsEditor from './KeyBindingsEditor';
 import TouchLayoutEditor from './TouchLayoutEditor';
+import { useHideMusicButton } from '../utils/musicButtonVisibility';
 
 interface SettingsMenuProps {
   onClose: () => void;
@@ -24,13 +27,13 @@ interface SettingsMenuProps {
 // rebinder owns keyBindings, so neither is mirrored here — that keeps the
 // persisted blob clean and avoids the old "stale key written back" hazard.
 type SimpleSettings = Pick<UserSettings,
-  | 'masterVolume' | 'sfxVolume' | 'musicVolume' | 'ambienceVolume' | 'sensitivity' | 'fov'
+  | 'masterVolume' | 'sfxVolume' | 'musicVolume' | 'ambienceVolume' | 'voiceVolume' | 'voiceSource' | 'sensitivity' | 'fov'
   | 'showFPS' | 'showConsole' | 'fpsCap' | 'screenShake' | 'haptics' | 'hitMarkers' | 'killFeed'
   | 'impactFeedback' | 'ragdollPhysics' | 'autoReload' | 'cameraBob'
   | 'showCrosshair' | 'crosshairStyle' | 'crosshairColor' | 'enemyArrowColor'>;
 
 const SIMPLE_KEYS: (keyof SimpleSettings)[] = [
-  'masterVolume', 'sfxVolume', 'musicVolume', 'ambienceVolume', 'sensitivity', 'fov',
+  'masterVolume', 'sfxVolume', 'musicVolume', 'ambienceVolume', 'voiceVolume', 'voiceSource', 'sensitivity', 'fov',
   'showFPS', 'showConsole', 'fpsCap', 'screenShake', 'haptics', 'hitMarkers', 'killFeed',
   'impactFeedback', 'ragdollPhysics', 'autoReload', 'cameraBob',
   'showCrosshair', 'crosshairStyle', 'crosshairColor', 'enemyArrowColor',
@@ -155,6 +158,7 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({ onClose }) => {
   // Touch devices remap every action to the on-screen controls, so the Controls
   // tab swaps to the drag-to-arrange HUD editor instead of key bindings.
   const isTouch = IS_TOUCH;
+  useHideMusicButton(isTouch);
   // The HUD arranger lives in its OWN full-screen modal on touch: it needs a
   // no-scroll drag surface, which would otherwise swallow the settings sheet's
   // scroll gestures and make the rest of the panel unreachable on a short
@@ -283,6 +287,14 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({ onClose }) => {
                     Changes apply live mid-run via the manager subscription. */}
                 <Slider label="Ambience Music" icon={Trees} value={settings.ambienceVolume} onChange={(v) => updateSetting('ambienceVolume', v)} />
               </div>
+
+              <VoiceOverCard
+                volume={settings.voiceVolume}
+                source={settings.voiceSource}
+                master={settings.masterVolume}
+                onVolume={(v) => updateSetting('voiceVolume', v)}
+                onSource={(v) => updateSetting('voiceSource', v)}
+              />
 
               <div className={`rounded-xl border border-white/[0.07] bg-white/[0.02] ${IS_TOUCH ? 'p-2.5' : 'p-4'}`}>
                 <div className={`flex items-center gap-2 ${IS_TOUCH ? 'mb-2' : 'mb-3'}`}>
@@ -703,6 +715,85 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({ onClose }) => {
     </div>
   );
 };
+
+/** Story voice-over: loudness, which voices may be cast, and a cast preview. */
+const PREVIEW_ORDER: VoiceKey[] = ['ranger', 'scout', 'heavy', 'operative', 'pyro', 'medic', 'engineer', 'phantom', 'ark', 'narrator'];
+function VoiceOverCard({ volume, source, master, onVolume, onSource }: {
+  volume: number; source: 'device' | 'enhanced'; master: number;
+  onVolume: (v: number) => void; onSource: (v: 'device' | 'enhanced') => void;
+}) {
+  const [idx, setIdx] = useState(-1);
+  const supported = storyVoice.supported;
+  // Keep the engine in step while this panel is open (App re-applies on close).
+  useEffect(() => { storyVoice.configure((master / 100) * (volume / 100), source); }, [master, volume, source]);
+  useEffect(() => () => storyVoice.stop(), []);
+  const who = idx >= 0 ? PREVIEW_ORDER[idx] : null;
+  const voiceCount = supported ? storyVoice.distinctVoices(source) : 0;
+  const name = who === 'ark' ? 'ARK-07' : who === 'narrator' ? 'Narrator' : who ? CAST[who].callsign : '';
+  const color = who === 'ark' ? '#ff4d5e' : who === 'narrator' ? '#e7efe9' : who ? CAST[who].color : '#34d399';
+  const preview = () => {
+    const next = (idx + 1) % PREVIEW_ORDER.length;
+    setIdx(next);
+    const k = PREVIEW_ORDER[next];
+    storyVoice.speak(-10 - next, k, VOICE_SAMPLES[k]);
+  };
+  return (
+    <div className={`rounded-xl border border-white/[0.07] bg-white/[0.02] ${CARD_PAD}`}>
+      <div className={`flex items-center justify-between gap-2 ${CARD_HEAD_GAP}`}>
+        <div className="flex items-center gap-2">
+          <Mic className={ICON_CLS} strokeWidth={2.25} />
+          <span className={LABEL_CLS}>Story Voice-over</span>
+        </div>
+        <span className={`font-bold tabular-nums text-emerald-300 ${IS_TOUCH ? 'text-xs' : 'text-sm'}`}>{volume === 0 ? 'Off' : `${volume}%`}</span>
+      </div>
+      {!supported ? (
+        <p className="font-hud text-[11px] text-white/50">This browser has no speech engine — story lines show as subtitles only.</p>
+      ) : (
+        <>
+          <input
+            type="range" min={0} max={100} step={1} value={volume} aria-label="Voice-over volume"
+            onChange={(e) => onVolume(Number(e.target.value))}
+            className="sm-slider h-1.5 w-full cursor-pointer rounded-full"
+            style={{ background: `linear-gradient(to right, #34d399 0%, #34d399 ${volume}%, rgba(255,255,255,0.1) ${volume}%, rgba(255,255,255,0.1) 100%)` }}
+          />
+          <div className={`grid gap-1.5 ${IS_TOUCH ? 'mt-2' : 'mt-3'}`} style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
+            {([['device', 'On-device voices'], ['enhanced', 'Natural (online)']] as const).map(([v, label]) => (
+              <button
+                key={v} type="button" onClick={() => onSource(v)}
+                className={`rounded-lg border font-semibold transition-all ${PILL_CLS} ${source === v
+                  ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
+                  : 'border-white/10 bg-white/[0.03] text-white/60 hover:bg-white/[0.06]'}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className={`flex items-center gap-2 ${IS_TOUCH ? 'mt-2' : 'mt-3'}`}>
+            <button
+              type="button" onClick={preview} disabled={volume === 0}
+              className={`flex flex-shrink-0 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-3 font-semibold text-white/80 transition-colors hover:bg-white/[0.07] disabled:opacity-40 ${PILL_CLS}`}
+            >
+              <Play className="h-3.5 w-3.5" strokeWidth={2.4} /> Hear the cast
+            </button>
+            <span className="font-hud min-w-0 truncate text-[11px] text-white/55">
+              {who ? (
+                <><Radio className="mr-1 inline h-3 w-3 align-[-2px]" style={{ color }} strokeWidth={2.4} />
+                  <span className="font-semibold" style={{ color }}>{name}</span> · {storyVoice.voiceName(who)}</>
+              ) : 'Every Warden, ARK-07 and the narrator have their own voice.'}
+            </span>
+          </div>
+          <p className="font-hud mt-2 text-[10.5px] leading-snug text-white/45">
+            {source === 'device'
+              ? `Spoken by ${voiceCount} voice${voiceCount === 1 ? '' : 's'} installed on this device, kept apart by pitch and pace.${storyVoice.hasNaturalVoices() ? ' Natural gives each of the ten speakers a voice of their own.' : ''}`
+              : storyVoice.hasNaturalVoices()
+                ? `${voiceCount} natural voices across the cast — streamed by your browser.`
+                : 'This browser offers no natural voices — the on-device voices are used.'}
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
 
 const Slider = ({ label, icon: Icon, value, onChange, min = 0, max = 100, step = 1, suffix = '%' }: {
   label: string; icon: LucideIcon; value: number; onChange: (v: number) => void; min?: number; max?: number; step?: number; suffix?: string;

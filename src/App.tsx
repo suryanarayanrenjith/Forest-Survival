@@ -13,6 +13,7 @@ import * as THREE from 'three';
 import {
   GraduationCap, Play, Home, MousePointerClick, ShieldAlert,
   Navigation, Car, Crosshair, ShieldHalf, Cable, Package, Skull, HeartPulse, Timer, Link2, Cpu,
+  CircleCheckBig, Flag, ShieldCheck, Bomb,
 } from 'lucide-react';
 import { Analytics } from '@vercel/analytics/react';
 import { SpeedInsights } from '@vercel/speed-insights/react';
@@ -70,13 +71,14 @@ import GameOver from './components/GameOver';
 import { emptyStoryHud, type StoryHudEls } from './components/story/storyHud';
 import type { ChapterEndInfo } from './components/story/StoryChapterEnd';
 import type {
-  StoryDirector, StoryLaunch, StoryHost, LineView, ObjectiveView, TitleView, ChoiceView,
+  StoryDirector, StoryLaunch, StoryHost, LineView, ObjectiveView, TitleView, ChoiceView, ToastKind,
 } from './story/StoryDirector';
 import { addVoice, storyStore, type Commendation } from './story/storySave';
+import { storyVoice, type VoiceKey } from './story/storyVoice';
 import type { Flags, Squad } from './story/storyLogic';
 import type { SquadState, StoryEnemy, WeaponKey, ThrowableKey, Mix, BossSpec } from './story/storyTypes';
 import type { LoopVoice } from './utils/SoundManager';
-import PauseMenu, { type StoryPauseInfo } from './components/PauseMenu';
+import PauseMenu, { type StoryPauseInfo, type StoryCommsEntry } from './components/PauseMenu';
 import PhotoMode from './components/PhotoMode';
 import Notifications from './components/Notifications';
 import MultiplayerLobby from './components/MultiplayerLobby';
@@ -270,7 +272,7 @@ const MENU_MUSIC_URL = '/audio/Beyond_The_Overgrowth.mp3';
 // blob is byte-stable for equality checks (no spurious DB writes when object
 // identity changes but values don't).
 const SYNCED_SCALAR_KEYS = [
-  'masterVolume', 'sfxVolume', 'musicVolume', 'ambienceVolume', 'sensitivity', 'fov',
+  'masterVolume', 'sfxVolume', 'musicVolume', 'ambienceVolume', 'voiceVolume', 'voiceSource', 'sensitivity', 'fov',
   'showFPS', 'showConsole', 'fpsCap', 'screenShake', 'haptics', 'hitMarkers', 'killFeed',
   'impactFeedback', 'ragdollPhysics', 'autoReload', 'cameraBob',
   'showCrosshair', 'crosshairStyle', 'crosshairColor', 'enemyArrowColor',
@@ -446,6 +448,8 @@ const ForestSurvivalGame = () => {
   const storyEventsRef = useRef<StoryEvents | null>(null);
   /** Commendations earned during the current chapter (for its end screen). */
   const storyChapterCommendsRef = useRef<Commendation[]>([]);
+  /** This attempt's dialogue so far (radio + cutscenes) — the pause menu's comms log. */
+  const storyCommsRef = useRef<StoryCommsEntry[]>([]);
   /** Replays never write the campaign: their checkpoint lives here. */
   const storyReplayCpRef = useRef<{ beat: number; flags: Flags; squad: Squad; team: ClassId[]; label: string } | null>(null);
   // Signed-in players keep their saves on the account (one compact string,
@@ -875,12 +879,21 @@ const ForestSurvivalGame = () => {
   // pill when it's on. Touch starts it at the top edge — the lane is width-
   // capped (--lane-max-w) to the gap between the HUD card and the weapon /
   // pause buttons, so nothing there can collide.
+  // A story cutscene's top letterbox bar (11vh, z 70) would slice any banner
+  // still up (the "Objective complete" one after a boss): while it's down the
+  // lane starts under the bar instead, and slides back up when it lifts.
   useEffect(() => {
-    setLaneBase('top', isTouch ? 8 : userSettings.showFPS ? 40 : 10);
+    const set = () => setLaneBase('top', storyLetterbox
+      ? Math.round(window.innerHeight * 0.11) + (isTouch ? 8 : 10)
+      : isTouch ? 8 : userSettings.showFPS ? 40 : 10);
+    set();
     // Left column: touch starts at the top (the HUD card heads it); desktop
     // starts under the screen edge with the achievement cards.
     setLaneBase('left', isTouch ? 0 : 24);
-  }, [isTouch, userSettings.showFPS]);
+    if (!storyLetterbox) return;
+    window.addEventListener('resize', set);
+    return () => window.removeEventListener('resize', set);
+  }, [isTouch, userSettings.showFPS, storyLetterbox]);
   // Desktop top-lane height limit tracks the window (touch measures its own).
   useEffect(() => {
     if (isTouch) return;
@@ -1055,6 +1068,15 @@ const ForestSurvivalGame = () => {
       }
     }
   }, [gameStarted, musicMuted, userSettings.masterVolume, userSettings.musicVolume]);
+
+  // Story voice-over: loudness + casting follow the settings; the music bus
+  // dips under every spoken line; a paused game pauses the voice too.
+  useEffect(() => {
+    storyVoice.configure((userSettings.masterVolume / 100) * (userSettings.voiceVolume / 100), userSettings.voiceSource);
+  }, [userSettings.masterVolume, userSettings.voiceVolume, userSettings.voiceSource]);
+  useEffect(() => {
+    if (isPaused) storyVoice.pause(); else storyVoice.resume();
+  }, [isPaused]);
 
   useEffect(() => {
     return () => {
@@ -15387,7 +15409,7 @@ const ForestSurvivalGame = () => {
         tacticalDirector.update(nowT, adaptiveDifficulty.getMetrics().accuracyRate, dtT);
         remoteTactics?.update(nowT, dtT);
         const stance = tacticalDirector.getStance();
-        if (stance !== lastTacticalStance && stance !== 'hunting' && nowT >= nextTacticalCalloutAt && !isGameOver && !paused) {
+        if (stance !== lastTacticalStance && stance !== 'hunting' && nowT >= nextTacticalCalloutAt && !isGameOver && !paused && !storyCinematic) {
           lastTacticalStance = stance;
           nextTacticalCalloutAt = nowT + 16000; // at most one callout every ~16s
           if (gameSettingsManager.getSetting('killFeed')) {
@@ -22261,6 +22283,14 @@ const ForestSurvivalGame = () => {
       // ── HUD readouts (DOM writes, change-detected — never React state) ──
       const _wpV = new THREE.Vector3();
       let wpShown = false;
+      let wpArrowOn = false;
+      let wpArrowDeg = 9999;
+      // HUD panels an edge-pinned waypoint must step around (re-measured a few
+      // times a second, not per frame): it used to park on the radar or slide
+      // under the objective / squad / radio cards.
+      const WP_KEEP_OUT = ['[data-hud="minimap"]', '[data-hud="story-objective"]', '[data-hud="story-squad"]', '[data-hud="story-comms"]', '[data-hud="hud-touch-panel"]'];
+      const wpKeepOut: DOMRect[] = [];
+      let wpKeepAt = -1e9;
       let lastWpLabel = '';
       // Squad panel rows + the marker over a downed Warden.
       const _sqV = new THREE.Vector3();
@@ -22314,11 +22344,59 @@ const ForestSurvivalGame = () => {
         }
         _wpV.set(wp.x, wp.y, wp.z).project(camera);
         const W = window.innerWidth, H = window.innerHeight;
-        let x = (_wpV.x * 0.5 + 0.5) * W;
-        let y = (-_wpV.y * 0.5 + 0.5) * H;
-        if (_wpV.z > 1) { x = W - x; y = H * 0.8; }
-        x = Math.max(40, Math.min(W - 40, x));
-        y = Math.max(80, Math.min(H - 120, y));
+        // Behind the camera the projection mirrors through the centre: flip it
+        // back so the direction from the centre still points the right way.
+        const behind = _wpV.z > 1;
+        const nx = behind ? -_wpV.x : _wpV.x, ny = behind ? -_wpV.y : _wpV.y;
+        let x = (nx * 0.5 + 0.5) * W;
+        let y = (-ny * 0.5 + 0.5) * H;
+        // The safe frame: clear of the screen edges, the top banner strip and
+        // the bottom HUD (health / ammo / abilities).
+        const L = 46, R = W - 46, T = 92, B = H - 132;
+        const off = behind || x < L || x > R || y < T || y > B;
+        if (off) {
+          // Pin to the frame's edge along the line from the screen centre, and
+          // turn the chevron to point along it.
+          const cx = W / 2, cy = H / 2;
+          const dx = x - cx;
+          let dy = y - cy;
+          if (Math.abs(dx) < 1e-3 && Math.abs(dy) < 1e-3) dy = 1; // dead behind: point down
+          // Behind you never reads as "straight ahead": keep it off the top edge.
+          if (behind && dy < 0) dy = -dy;
+          const sx = Math.abs(dx) > 1e-3 ? ((dx > 0 ? R : L) - cx) / dx : Infinity;
+          const sy = Math.abs(dy) > 1e-3 ? ((dy > 0 ? B : T) - cy) / dy : Infinity;
+          const s = Math.min(sx, sy);
+          x = cx + dx * s;
+          y = cy + dy * s;
+          const ang = Math.atan2(dy, dx);
+          const deg = Math.round((ang * 180) / Math.PI + 90);
+          if (els.waypointArrow && deg !== wpArrowDeg) {
+            // Pointing down, the chevron swings out past the name + distance
+            // under the diamond instead of sitting on them.
+            const reach = 17 + 28 * Math.max(0, Math.sin(ang));
+            els.waypointArrow.style.transform = `rotate(${deg}deg) translateY(-${reach.toFixed(0)}px)`;
+            wpArrowDeg = deg;
+          }
+        }
+        if (off) {
+          const now = performance.now();
+          if (now - wpKeepAt > 300) {
+            wpKeepAt = now;
+            wpKeepOut.length = 0;
+            for (const sel of WP_KEEP_OUT) {
+              const r = document.querySelector(sel)?.getBoundingClientRect();
+              if (r && r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < W && r.top < H) wpKeepOut.push(r);
+            }
+          }
+          // Step out sideways, toward the middle of the screen (the marker's
+          // name / distance hang ~30 px below and ~40 px either side).
+          for (const r of wpKeepOut) {
+            if (x > r.left - 44 && x < r.right + 44 && y > r.top - 22 && y < r.bottom + 34) {
+              x = r.left + r.width / 2 > W / 2 ? r.left - 44 : r.right + 44;
+            }
+          }
+        }
+        if (els.waypointArrow && off !== wpArrowOn) { els.waypointArrow.style.display = off ? 'block' : 'none'; wpArrowOn = off; }
         el.style.transform = `translate(${x.toFixed(0)}px, ${y.toFixed(0)}px) translate(-50%, -50%)`;
         wpShown = true;
         if (wp.label !== lastWpLabel && els.waypointLabel) { els.waypointLabel.textContent = wp.label; lastWpLabel = wp.label; }
@@ -22375,6 +22453,11 @@ const ForestSurvivalGame = () => {
         reach: Navigation, drive: Car, assault: Crosshair, hold: ShieldHalf, interact: Cable, collect: Package,
         boss: Skull, survive: HeartPulse, escape: Timer, hijack: Link2, hack: Cpu,
       } as const;
+      /** Points along a cutscene camera's sightline that must be clear (0 = the lens). */
+      const CAM_SIGHT_SAMPLES = [0, 0.15, 0.3, 0.45, 0.6, 0.75] as const;
+      const TOAST_ICON: Record<ToastKind, typeof Navigation> = {
+        objective: CircleCheckBig, checkpoint: Flag, kit: Package, support: Bomb, wave: ShieldCheck, item: Package,
+      };
       const objectiveBanner = (o: ObjectiveView) => {
         const m = o.meters !== null && o.meters > 6 ? ` · ${o.meters} m` : '';
         const key = touchControls.enabled ? 'the action button' : hudKeyLabel(kb().inspect);
@@ -22414,32 +22497,113 @@ const ForestSurvivalGame = () => {
         };
         setTopBanners((q) => (q.length ? [q[0], item, ...q.slice(1).filter((b) => !b.id.startsWith('story-obj-'))].slice(0, 6) : [item]));
       };
+      // Radio static under far-away voices (see voiceLine).
+      let radioBed: LoopVoice | null = null;
+      let radioKeyed = false;
       const host: StoryHost = {
         ui: {
           objective: (o) => { setStoryObjective(o); if (o) objectiveBanner(o); },
           line: (l) => {
+            if (!l) storyVoice.stop();
             // Harness transcript (dev builds only): every line actually shown.
             if (import.meta.env.DEV && l) {
               const w = window as unknown as { __storyLines?: { who: string; you: boolean; text: string }[] };
               (w.__storyLines ??= []).push({ who: l.callsign || String(l.speaker), you: l.isLead, text: l.text });
             }
+            if (l) {
+              const log = storyCommsRef.current;
+              if (log.length === 0 || log[log.length - 1].key !== l.key) {
+                log.push({ key: l.key, who: l.callsign, role: l.role, color: l.color, you: l.isLead, text: l.text, ark: l.speaker === 'ark', narrator: l.speaker === 'narrator' });
+                if (log.length > 80) log.splice(0, log.length - 80);
+              }
+            }
             setStoryLine(l);
           },
-          title: (t) => setStoryTitle(t),
+          title: (t) => {
+            // The narrator reads the chapter card.
+            if (t) storyVoice.speak(-2, 'narrator', `Chapter ${t.number}. ${t.title}.`);
+            setStoryTitle(t);
+          },
           letterbox: (on) => setStoryLetterbox(on),
           choice: (c) => {
             if (import.meta.env.DEV && c) {
               const w = window as unknown as { __storyLines?: { who: string; you: boolean; text: string }[] };
               (w.__storyLines ??= []).push({ who: `CHOICE asked by ${c.callsign || '-'}`, you: false, text: [c.prompt, ...c.options.map((o) => `[${o.label}] ${o.detail}`)].join(' | ') });
             }
+            // Whoever asks the question asks it out loud.
+            // (closed before the next beat runs, so stopping here never cuts a new line)
+            if (c) storyVoice.speak(-3, (c.speaker ?? 'narrator') as VoiceKey, c.prompt);
+            else storyVoice.stop();
             setStoryChoice(c);
           },
           prompt: (t) => { directorPrompt = t; },
-          toast: (eyebrow, title, accent) => pushTopBanner({ id: `story-${performance.now()}`, eyebrow, title, accent, ms: 2300 }),
+          toast: (eyebrow, title, accent, kind) => {
+            // A finished objective retires its "New threat" card (the boss it
+            // announced is dead) — it used to linger into the outro cutscene.
+            if (kind === 'objective') setEnemyIntro(null);
+            const Icon = TOAST_ICON[kind];
+            const len = title.length;
+            const item: TopBannerItem = {
+              id: `story-${kind}-${performance.now()}`, eyebrow, title, accent,
+              art: (
+                <div className="flex h-full w-full items-center justify-center" style={{ color: accent }}>
+                  <Icon style={{ width: 50, height: 50, filter: `drop-shadow(0 0 12px ${accent}66)` }} strokeWidth={1.7} />
+                </div>
+              ),
+              // Icon art + a title sized to its length: a long objective name
+              // fits the 520 px desktop lane in at most two clean lines.
+              artWidth: 64,
+              titleSize: len <= 16 ? 40 : len <= 26 ? 33 : 28,
+              ms: kind === 'objective' ? 2400 : 2300,
+            };
+            // A finished objective's own "New objective" banner is stale: drop
+            // it (even mid-show) so "Objective complete" lands right away.
+            if (kind === 'objective') setTopBanners((q) => [...q.filter((x) => !x.id.startsWith('story-obj-')), item].slice(0, 4));
+            else pushTopBanner(item);
+          },
         },
         player: camera.position,
         playerHeading: storyHeading,
         groundY: visualGroundY,
+        voiceLine: (v) => {
+          const s = storyVoice.speak(v.key, v.speaker as VoiceKey, v.text, { urgent: v.bark });
+          // A call from somewhere else rides a bed of radio static.
+          if (s > 0 && v.remote && !v.cinematic) {
+            if (!radioBed?.alive) radioBed = soundManager.startLoop('radio_hiss', 1, { filter: 'bandpass', freq: 2100, q: 0.6 });
+            radioBed?.setVolume(0.05, 0.08);
+            radioKeyed = true;
+          }
+          return s;
+        },
+        voiceBusy: (key) => storyVoice.busy(key),
+        camBlock: (ax, ay, az, bx, by, bz) => {
+          // Walk camera → subject (stopping short of the subject itself) and
+          // count samples inside a tree crown, a trunk or a boulder; the lens
+          // itself sitting in a crown weighs triple.
+          let score = 0;
+          for (let k = 0; k < CAM_SIGHT_SAMPLES.length; k++) {
+            const t = CAM_SIGHT_SAMPLES[k];
+            const x = ax + (bx - ax) * t, y = ay + (by - ay) * t, z = az + (bz - az) * t;
+            const cands = collidableGrid.queryRadius(x, z, maxCollidableRadius + 1.5);
+            for (let i = 0; i < cands.length; i++) {
+              const o = cands[i];
+              const dx = o.x - x, dz = o.z - z;
+              const d2 = dx * dx + dz * dz;
+              const gy = visualGroundY(o.x, o.z);
+              let hit: boolean;
+              if (o.canopy) {
+                const r = o.canopy.r * 1.1;
+                hit = (d2 < r * r && y > gy + o.canopy.y0 - 0.8 && y < gy + o.canopy.y1 + 1)
+                  || (d2 < 0.81 && y <= gy + o.canopy.y0); // the trunk under it
+              } else {
+                const r = o.radius * 0.85;
+                hit = d2 < r * r && y < gy + Math.min(o.height ?? 3, 12);
+              }
+              if (hit) { score += k === 0 ? 3 : 1; break; }
+            }
+          }
+          return score;
+        },
         clearSpot: (x, z, minR, maxR) => (!overlapsTerrain(x, z, 2.4) ? { x, z } : findPickupSpot(x, z, Math.max(2, minR), Math.max(6, maxR))),
         spireNear: (x, z) => {
           if (!uplinkNet) return null;
@@ -22629,6 +22793,7 @@ const ForestSurvivalGame = () => {
         squadFollowing: () => squad.following(),
         setCinematic: (on) => {
           storyCinematic = on;
+          rpm.setTagsHidden(on); // no floating name cards over a cutscene
           if (on) { mouseDown = false; isAiming = false; if (wheelOpen) closeWheel(false); }
           storySyncLocks();
         },
@@ -22857,11 +23022,26 @@ const ForestSurvivalGame = () => {
         storyDirector = null;
         storyDirectorRef.current = null;
         storyTouchActionRef.current = null;
+        storyVoice.stop();
+        storyVoice.setSpeakingListener(null);
+        soundManager.setDialogueDuck(false);
+        radioBed?.stop(0.1);
+        radioBed = null;
       };
 
       // The chapter's carried kit, then the director (which may resume at a
       // checkpoint: re-park the Mule, re-join the squad, top up the arsenal).
       storyGrantArsenal(launch.chapter.arsenal);
+      storyCommsRef.current = [];
+      // Voice-over: music ducks under speech; a radio call keys off with a squelch.
+      storyVoice.setSpeakingListener((on) => {
+        soundManager.setDialogueDuck(on);
+        if (!on && radioKeyed) {
+          radioKeyed = false;
+          radioBed?.setVolume(0, 0.06);
+          soundManager.play('radio_out', 0.4);
+        }
+      });
       storyDirector = new rt.StoryDirector(launch, host);
       storyDirectorRef.current = storyDirector;
       if (import.meta.env.DEV) {
@@ -22888,6 +23068,7 @@ const ForestSurvivalGame = () => {
           boarding: () => ({ seated: squad.selfIsSeated, ready: squad.boardReady, alighting: storyAlighting, camBlend: storyCamBlend }),
           heal: () => { if (!playerEliminated) { health = Math.max(health, 100); updateGameState(); } },
           arsenal: () => [...unlockedWeapons],
+          grant: (w: WeaponKey[]) => storyGrantArsenal(w, undefined, true),
           mates: () => squad.debug(),
           rounds: () => ({ fired: squadRounds.fired, struck: squadRounds.struck, inFlight: squadRounds.inFlight }),
           point: () => storyDirector?.debugPoint() ?? null,
@@ -23526,6 +23707,8 @@ const ForestSurvivalGame = () => {
   };
   /** Build the scene for a chapter. `inRun` = already in a game (next chapter / retry). */
   const startStoryLaunch = (launch: StoryLaunch, inRun: boolean) => {
+    // Inside the click: mobile browsers only allow speech after a gesture.
+    storyVoice.prime();
     if (!storyRuntime) {
       void loadStoryRuntime().then(() => startStoryLaunch(launch, inRun))
         .catch((err) => console.error('[story] failed to load the campaign', err));
@@ -23609,6 +23792,7 @@ const ForestSurvivalGame = () => {
       difficulty: launch.difficulty,
       replay: launch.replay === true,
       guest: !isAuthenticated,
+      comms: storyCommsRef.current.slice(-40),
     };
   };
 
@@ -24213,7 +24397,7 @@ const ForestSurvivalGame = () => {
       </div>
       )}
 
-      {!photoMode && !storyLetterbox && (
+      {!photoMode && !storyLetterbox && !storyChapterEnd && (
       <div className="absolute inset-0 pointer-events-none" style={{ zIndex: 10 }}>
         <HUD
           health={gameState.health}
@@ -24547,8 +24731,10 @@ const ForestSurvivalGame = () => {
           )}
         </AnimatePresence>
 
-        {/* Big top banner (weapon unlocks, mystery-box guns …), one at a time. */}
-        <AnimatePresence>
+        {/* Big top banner (weapon unlocks, mystery-box guns …), one at a time:
+            `wait` lets the outgoing band fold away before the next one opens,
+            so two never share the slot mid-swap. */}
+        <AnimatePresence mode="wait">
           {topBanners[0] && !photoMode && (
             <TopBanner
               key={topBanners[0].id}
@@ -24668,7 +24854,7 @@ const ForestSurvivalGame = () => {
           />
           <DamageDirectionIndicator isVisible={!isPaused} />
           <KillFeed
-            visible={!isPaused}
+            visible={!isPaused && !storyLetterbox && !storyChapterEnd}
             /* Desktop Solo & Tutorial dock the tactical radar under the score
                panel, so the feed drops below it (~radar bottom) to never
                overlap. On TOUCH the top-right corner holds the control toggle
@@ -24696,7 +24882,7 @@ const ForestSurvivalGame = () => {
           <ComboDisplay
             combo={gameState.combo}
             killStreak={gameState.killStreak}
-            visible={!isPaused}
+            visible={!isPaused && !storyLetterbox && !storyChapterEnd}
             fpsVisible={userSettings.showFPS}
           />
         </>
@@ -24857,7 +25043,8 @@ const ForestSurvivalGame = () => {
           only happen during active play (a blocking tutorial card freezes the
           sim), so it safely coexists with the tutorial flow; hidden on pause /
           game-over / photo mode / the tutorial completion modal. */}
-      {gameStarted && !gameState.isGameOver && !isPaused && !photoMode && !(gameMode === 'tutorial' && tutorialComplete) && (
+      {gameStarted && !gameState.isGameOver && !isPaused && !photoMode && !(gameMode === 'tutorial' && tutorialComplete)
+        && !storyLetterbox && !storyChapterEnd && (
         <EnemyIntroBanner intro={enemyIntro} onDone={() => setEnemyIntro(null)} lowered={gameMode === 'tutorial'} />
       )}
 

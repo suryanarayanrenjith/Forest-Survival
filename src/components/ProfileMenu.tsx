@@ -20,6 +20,7 @@ import { AchievementSystem } from '../utils/AchievementSystem';
 import { computeRank, legacySoloRankXp } from '../utils/rankSystem';
 import { AVATARS } from '../utils/avatars';
 import { extractConvexError } from '../utils/convexErrors';
+import { useHideMusicButton } from '../utils/musicButtonVisibility';
 
 interface ProfileMenuProps {
   onClose: () => void;
@@ -99,6 +100,7 @@ const ProfileMenu = ({ onClose, onSkillTree }: ProfileMenuProps) => {
   const [pwOpen, setPwOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const isTouch = detectIsTouch();
+  useHideMusicButton(isTouch);
 
   // Display-name inline editor (the username is permanent and never editable).
   const [nameEditing, setNameEditing] = useState(false);

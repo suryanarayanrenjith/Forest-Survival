@@ -217,6 +217,13 @@ export class RemotePlayerManager {
     this.isNight = isNight;
   }
 
+  /** Story cutscenes: fade every nameplate + health bar out (and back in). */
+  private tagsHidden = false;
+  private tagAlpha = 1;
+  setTagsHidden(hidden: boolean): void {
+    this.tagsHidden = hidden;
+  }
+
   /**
    * Decide which class an incoming player should use. Priority order:
    *   1. The player's explicit lobby pick (`data.modelClass`).
@@ -427,6 +434,8 @@ export class RemotePlayerManager {
   update(delta: number, camera: THREE.Camera): void {
     if (delta <= 0) delta = 1 / 60;
     const now = performance.now();
+    this.tagAlpha += ((this.tagsHidden ? 0 : 1) - this.tagAlpha) * Math.min(1, delta * 9);
+    if (Math.abs(this.tagAlpha - (this.tagsHidden ? 0 : 1)) < 0.01) this.tagAlpha = this.tagsHidden ? 0 : 1;
 
     this.players.forEach((rec) => {
       // ── 0. Adapt this peer's interpolation delay to its link jitter ────
@@ -583,9 +592,12 @@ export class RemotePlayerManager {
         // Strong inside 4 m, full from 8 m, full fade beyond 90 m
         const near = THREE.MathUtils.smoothstep(distSq, 16, 64);
         const far = 1 - THREE.MathUtils.smoothstep(distSq, 70 * 70, 90 * 90);
-        const alpha = Math.max(0, Math.min(1, near * far));
+        const alpha = Math.max(0, Math.min(1, near * far)) * this.tagAlpha;
         (rec.nameplate.material as THREE.SpriteMaterial).opacity = alpha;
         (rec.healthBar.material as THREE.SpriteMaterial).opacity = alpha * 0.95;
+        // Skip the draw entirely when faded out (cutscenes, out of range).
+        const tagOn = alpha > 0.005;
+        if (rec.nameplate.visible !== tagOn) { rec.nameplate.visible = tagOn; rec.healthBar.visible = tagOn; }
 
         // Night-mode brighter nameplate so teammates remain readable
         // when the map turns dark.

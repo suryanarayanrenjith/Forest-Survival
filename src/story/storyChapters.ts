@@ -101,6 +101,8 @@ const ch1: Chapter = {
     [L(['scout', 'ranger', 'engineer'], 'Stay off the open trails. They patrol them like they own them.'), L(['heavy', 'engineer', 'ranger', 'medic'], 'Since the satellites went dark, they more or less do.')],
     [L(['medic', 'engineer', 'scout', 'ranger'], 'You holding up, {lead}?'), L('lead', 'Ask me when we’re out of the trees.')],
     [L(['engineer', 'heavy', 'ranger'], 'We count the camp when it’s light. Not before.')],
+    [L('engineer', 'Six winters I kept that camp radio running. Turns out I was keeping it running for them.', present('engineer')), L(['ranger', 'operative', 'pyro', 'scout'], 'You kept it running for us. They just listened in.')],
+    [L('ranger', 'Six winters I told everyone the tree line would hold. I should have said “so far”.', present('ranger')), L(['operative', 'engineer', 'pyro', 'scout'], 'Everyone in that camp who could still be carried, got carried. That part held.')],
   ],
   beats: [
     { t: 'weather', state: 'mist' },
@@ -272,6 +274,8 @@ const ch2: Chapter = {
     [L(['heavy', 'ranger', 'engineer'], 'I did basic at Greyline. Worst food in the province.'), L(['scout', 'engineer', 'medic', 'operative'], 'It builds robots now. The food can only have improved.')],
     [L(['engineer', 'scout', 'ranger'], 'Every robot that walks out of that gate, we fight again next week.'), L(['ranger', 'heavy', 'medic', 'operative'], 'Then we shut the gate.')],
     [L(['medic', 'engineer', 'ranger'], 'Drink something. Adrenaline lies about how thirsty you are.')],
+    [L('heavy', 'Ten days alone in that armory. I talked to the shield. Good listener. Terrible at cards.', present('heavy')), L(['scout', 'engineer', 'pyro', 'ranger', 'medic', 'operative'], 'Did it laugh at your jokes?'), L('heavy', 'Nobody laughs at my jokes. That’s how I know they’re good.', present('heavy'))],
+    [L('scout', 'I ran the long trail to this fort once, in a single day, for a bet. Today it felt like being chased.', present('scout')), L(['ranger', 'engineer', 'heavy', 'medic', 'pyro', 'operative'], 'Today you were being chased.')],
   ],
   beats: [
     { t: 'weather', state: 'overcast' },
@@ -466,6 +470,8 @@ const ch3: Chapter = {
     [L(['medic', 'scout', 'engineer'], 'Don’t drink anything out here. Don’t touch anything green. Actually — don’t touch anything.'), L(['heavy', 'scout', 'engineer', 'ranger'], 'Too late.')],
     [L(['scout', 'ranger', 'heavy'], 'Fog this thick, the masts can’t see us.'), L(['operative', 'engineer', 'ranger', 'medic'], 'They don’t need to see. They listen.')],
     [L(['engineer', 'heavy', 'scout'], 'My boots have been wet for three days.'), L(['ranger', 'medic', 'scout', 'operative'], 'Be glad they’re still on your feet.')],
+    [L('medic', 'I keep a list. Every name I couldn’t bring back. I read it every night, so none of them goes quiet.', present('medic')), L(['ranger', 'heavy', 'scout', 'engineer', 'pyro'], 'Then let’s not add to it tonight.')],
+    [L('pyro', 'This swamp is the opposite of home. Back home, nothing was ever wet enough to rot.', present('pyro')), L(['scout', 'engineer', 'heavy', 'medic', 'ranger'], 'And here nothing is ever dry enough to burn. Sorry.'), L('pyro', 'Don’t be. I’ll find something.', present('pyro'))],
   ],
   beats: [
     { t: 'weather', state: 'mist' },
@@ -635,11 +641,14 @@ const ch4: Chapter = {
     [L(['scout', 'ranger', 'engineer'], 'Open sand all the way to the hub. Nowhere to hide, nowhere to rest.'), L(['heavy', 'pyro', 'engineer', 'medic'], 'Same goes for them. Remember that.')],
     [L(['operative', 'engineer', 'scout'], 'Count the masts on the ridgelines. Every dish turns to follow us.'), L(['ranger', 'heavy', 'pyro', 'medic'], 'Let them look.')],
     [L(['medic', 'engineer', 'heavy', 'scout'], 'Drink before you’re thirsty out here. Thirsty is already too late.')],
+    [L('engineer', 'Hear that? Second cylinder misses on the upshift. She only does it when she’s happy.', present('engineer')), L(['scout', 'heavy', 'ranger', 'pyro', 'medic'], 'You talk about that jeep like she’s family.'), L('engineer', 'She is family. She’s the only one who never argues with me.', present('engineer'))],
+    [L('operative', 'When I worked for ARK, they called the masts listening posts. For finding survivors after a disaster.', present('operative')), L(['ranger', 'medic', 'heavy', 'scout', 'engineer'], 'They find people, all right.')],
   ],
   beats: [
     { t: 'weather', state: 'clear' },
     {
       t: 'cut', title: true, shots: titleShots(180, 95), lines: [
+        L('narrator', 'The forest gives out all at once. Beyond it lies the canyon country — and the hub that tells every mast where to look.'),
         L('narrator', 'Red Canyon. Every road in or out runs under the relay’s eye.'),
         L('ark', 'FIELD TEST 0004. EXPOSURE ENVIRONMENT. NO COVER PERMITTED.'),
         L(['scout', 'ranger', 'engineer', 'pyro'], 'Twelve klicks of open sand to the hub and not a rock to hide behind. On foot, we’d be dead by noon.'),
@@ -767,6 +776,8 @@ const ch5: Chapter = {
     [L(['pyro', 'scout', 'ranger'], 'The ash is still warm under the crust. Step where I step.'), L(['heavy', 'engineer', 'medic', 'scout'], 'Stepping. Not enjoying it.')],
     [L('pyro', 'This was farmland. You can still see the fence lines, if you know where to look.', present('pyro')), L(['ranger', 'medic', 'scout', 'engineer'], 'Then we make it farmland again.')],
     [L(['medic', 'engineer', 'ranger'], 'Keep your masks on. What burns in that furnace isn’t only steel.')],
+    [L('pyro', 'My mother kept a lemon tree alive out here. In the ash. Nobody ever worked out how.', present('pyro')), L(['medic', 'ranger', 'scout', 'heavy', 'engineer'], 'Stubborn runs in the family, then.'), L('pyro', 'It’s the only thing that does.', present('pyro'))],
+    [L('phantom', 'Ash sounds like snow under your boots. I don’t like it.', present('phantom')), L(['scout', 'heavy', 'ranger', 'medic', 'engineer'], 'At least snow you can drink.')],
   ],
   beats: [
     { t: 'weather', state: 'storm' },
@@ -934,6 +945,8 @@ const ch6: Chapter = {
     [L(['heavy', 'scout', 'engineer'], 'Can’t feel my fingers. Can still feel the trigger. That’s the one that counts.'), L(['medic', 'ranger', 'phantom', 'operative'], 'Keep them moving. Frostbite doesn’t hurt until it’s too late.')],
     [L(['scout', 'ranger', 'engineer'], 'Snow eats sound. Good for us.'), L(['phantom', 'operative', 'ranger', 'heavy'], 'Good for them, too. Watch the white.')],
     [L(['engineer', 'heavy', 'scout'], 'Four hundred kilometres for one weather station. Next time we steal a warmer car.')],
+    [L('phantom', 'Thirty-one days I ran across this ice. I counted every one. Counting was the only thing that was still mine.', present('phantom')), L(['medic', 'ranger', 'scout', 'heavy', 'engineer'], 'You don’t have to count alone any more.')],
+    [L('medic', 'Cold slows the heart. Out here that’s almost a mercy — the masts hear less of us.', present('medic')), L(['heavy', 'scout', 'engineer', 'ranger'], 'Remind me to be cold more often.')],
   ],
   beats: [
     { t: 'weather', state: 'storm' },
@@ -1083,12 +1096,15 @@ const ch7: Chapter = {
     [L(['scout', 'engineer', 'medic'], 'Hear that hum? The stones are singing to the satellite.'), L(['ranger', 'heavy', 'phantom', 'operative'], 'Then we teach them a new song.')],
     [L(['medic', 'ranger', 'engineer'], 'People built these ruins to talk to the sky. Nobody answered them either.')],
     [L(['heavy', 'engineer', 'scout'], 'Everyone who’s left, in one place again.'), L(['ranger', 'medic', 'phantom', 'operative'], 'Don’t get used to it.')],
+    [L('heavy', 'Everyone back in one place. I wrote new jokes for the occasion.', present('heavy')), L(['scout', 'medic', 'engineer', 'ranger', 'phantom'], 'Please don’t.'), L('heavy', 'Too late. I’ve been saving them for weeks.', present('heavy'))],
+    [L('ranger', 'Two teams, and we all found our way back to the same fire. I didn’t think I’d see that again.', present('ranger')), L(['medic', 'scout', 'heavy', 'engineer', 'phantom', 'operative'], 'You’ll see it again. That’s an order from the rest of us.')],
   ],
   beats: [
     { t: 'weather', state: 'overcast' },
     {
       t: 'cut', title: true, shots: titleShots(200, 75), lines: [
         L('narrator', 'The old ruins have sung for a thousand years. Lately, they sing back to the sky.'),
+        L('narrator', 'For the first time since the camp fell, every Warden still standing walked the same road.'),
         L('ark', 'FIELD TEST 0007. TARGETS HAVE REGROUPED. COMPLIANCE NOTED.'),
         L('ark', 'CONVERGENCE IN SIX. THE CHOIR IS LISTENING.'),
         L(['ranger', 'scout', 'heavy'], 'Both teams, one piece. Mostly.', { not: flag('cinder_sacrifice') }),
@@ -1139,6 +1155,13 @@ const ch7: Chapter = {
       },
     },
     { t: 'checkpoint', label: 'The array', at: 'array' },
+    {
+      t: 'radio', lines: [
+        L('ark', 'THE CHOIR ASKS ONE QUESTION. NO TARGET HAS EVER ANSWERED IT.'),
+        L(['medic', 'scout', 'heavy', 'engineer', 'ranger', 'phantom'], 'A question? Six years of shooting at us, and now it wants a conversation?'),
+        L(['phantom', 'ranger', 'engineer', 'medic', 'heavy'], 'Everything it does is a question. We keep answering with bullets.'),
+      ],
+    },
     {
       t: 'obj', obj: {
         kind: 'assault', label: 'Silence the choir', gap: 5, waves: [
@@ -1221,6 +1244,8 @@ const ch8: Chapter = {
     [L(['heavy', 'ranger', 'engineer'], 'Everyone we pulled out of the fire is behind these walls tonight.'), L(['medic', 'scout', 'operative', 'phantom'], 'Then nothing gets over them.')],
     [L(['engineer', 'scout', 'heavy'], 'Dawn’s six hours out. We only have to be stubborn until then.'), L(['ranger', 'medic', 'phantom', 'operative'], 'Stubborn I can do.')],
     [L(['medic', 'engineer', 'ranger'], 'Check your ammo. Drink. Breathe. Then go again.')],
+    [L('medic', 'There’s a girl in the east bunker drawing all of us. She gave me a crown. I didn’t have the heart to correct her.', present('medic')), L(['heavy', 'scout', 'engineer', 'ranger', 'phantom', 'operative'], 'Keep the crown. You’ve earned it.')],
+    [L('heavy', 'Last time I stood on these walls, I stood on them alone. This is better. Louder, but better.', present('heavy')), L(['ranger', 'engineer', 'scout', 'medic', 'phantom', 'operative'], 'Louder is how we like it.')],
   ],
   beats: [
     { t: 'weather', state: 'drizzle' },
@@ -1365,12 +1390,15 @@ const ch9: Chapter = {
     [L(['scout', 'ranger', 'engineer'], 'Back where it started. The camp’s already grown over.'), L(['operative', 'medic', 'phantom', 'heavy'], 'ARK’s saplings. Neat rows. It never stops gardening.')],
     [L(['ranger', 'scout', 'engineer'], 'Night on the Greenline. Used to be owls and frogs and nothing else.'), L(['heavy', 'medic', 'phantom', 'operative'], 'Now it’s us and the things that don’t sleep.')],
     [L(['medic', 'ranger', 'engineer'], 'Keep your light off unless you mean to use it. Out here a light is an invitation.')],
+    [L('operative', 'I buried that cache years ago and told myself it was insurance. It was cowardice.', present('operative')), L(['medic', 'ranger', 'phantom', 'scout', 'heavy', 'engineer'], 'You came back to dig it up. That’s the part that counts.')],
+    [L('ranger', 'I carved my name in that tower the summer I joined. Six winters on, the saplings have nearly covered it.', present('ranger')), L(['scout', 'engineer', 'medic', 'heavy', 'phantom', 'operative'], 'Then we carve it again when this is over. Deeper.')],
   ],
   beats: [
     { t: 'weather', state: 'mist' },
     {
       t: 'cut', title: true, shots: titleShots(200, 70), lines: [
         L('narrator', 'The forest again. At night it doesn’t look like the place you woke up in. It looks like it is waiting.'),
+        L('narrator', 'Where the old camp stood, ARK’s saplings had grown waist-high, in perfect rows.'),
         L('operative', 'My cache is under the old ranger tower. Twelve years of keys, logs and apologies.', present('operative')),
         L(['ranger', 'heavy', 'engineer', 'scout', 'medic', 'pyro', 'phantom'], 'SABLE’s cache is under the old ranger tower. We open it without her.', { not: present('operative') }),
         L('ark', 'FIELD TEST 0009. TARGET HAS RETURNED TO THE ORIGIN. NIGHT CONDITIONS: OPTIMAL FOR HUNTERS. CONVERGENCE IN FOUR.'),
@@ -1412,6 +1440,13 @@ const ch9: Chapter = {
       },
     },
     { t: 'checkpoint', label: 'Ranger tower', at: 'tower' },
+    {
+      t: 'radio', lines: [
+        L(['ranger', 'scout', 'medic', 'heavy', 'engineer'], 'The ranger tower. Six winters of watch rotations up there, and none of us saw it coming.'),
+        L('operative', 'Because I buried the one thing that could have warned you. Open it. I’ll answer for what’s inside.', { all: [present('operative'), notLead('operative')] }),
+        L('operative', 'My cache. My mess. Keep them off me while I open it.', isLead('operative')),
+      ],
+    },
     {
       t: 'obj', obj: {
         kind: 'interact', at: pt('tower'), point: 'towerbox', seconds: 30, label: '{operative?Open your old cache|Open SABLE’s cache}',
@@ -1500,6 +1535,8 @@ const ch10: Chapter = {
     [L(['operative', 'ranger', 'engineer'], 'Three masts. Three cuts. Then the uplink stands naked.'), L(['phantom', 'heavy', 'scout', 'medic'], 'And then it’s just us and the sky.')],
     [L(['medic', 'scout', 'ranger', 'heavy'], 'Still with us, {lead}?'), L('lead', 'Ask me when the storm stops.')],
     [L(['engineer', 'heavy', 'operative'], 'If the Mule dies out here, we walk. Nobody wants to walk.')],
+    [L('scout', 'My family ran convoys through this canyon before the war. I could find the old road with my eyes shut.', present('scout')), L(['engineer', 'ranger', 'heavy', 'medic', 'phantom', 'operative'], 'Good. The storm is shutting them for you.')],
+    [L('engineer', 'If we live through this, she gets a proper paint job. Green. Greenline green.', present('engineer')), L(['heavy', 'scout', 'ranger', 'medic', 'phantom', 'operative'], 'And if we don’t?'), L('engineer', 'Then she goes out in sandblasted primer, with dignity.', present('engineer'))],
   ],
   beats: [
     { t: 'weather', state: 'storm' },
@@ -1533,6 +1570,13 @@ const ch10: Chapter = {
       },
     },
     { t: 'checkpoint', label: 'First spire', at: 'spine1' },
+    {
+      t: 'radio', lines: [
+        L('ark', 'SPINE INTEGRITY: TWO OF THREE. YOU ARE VERY CLOSE TO THE END OF THE TEST.'),
+        L(['engineer', 'scout', 'heavy', 'ranger', 'medic'], 'Is it… encouraging us?'),
+        L(['phantom', 'operative', 'medic', 'ranger', 'heavy'], 'It wants this test finished as much as we do. That should scare you more than the robots.'),
+      ],
+    },
     {
       t: 'obj', obj: {
         kind: 'drive', at: { k: 'spireEdge', id: 'mast2' }, point: 'spine2', radius: 22, label: 'Drive to the second relay spire',
@@ -1650,12 +1694,15 @@ const ch11: Chapter = {
     [L(['engineer', 'scout', 'heavy'], 'It’s warm down here. ARK kept the heat on for something.'), L(['phantom', 'operative', 'ranger', 'medic'], 'For someone.')],
     [L(['scout', 'engineer', 'ranger'], 'Every corridor looks the same. Mark the walls.'), L(['heavy', 'medic', 'phantom', 'operative'], 'Already marking. The arrows point home.')],
     [L(['medic', 'heavy', 'ranger'], 'Whatever we find down here, we walk out of it together.')],
+    [L('phantom', 'If I meet myself down here, don’t wait for me to work out which one is real. Watch which one flinches.', present('phantom')), L(['medic', 'ranger', 'scout', 'heavy', 'engineer', 'operative'], 'We’ll know. You’re the one who keeps coming back for us.')],
+    [L('medic', 'When this is over, I’m going to read the list one last time. Out loud. Then I’m going to put it down.', present('medic')), L(['heavy', 'ranger', 'scout', 'engineer', 'phantom', 'operative'], 'We’ll be there when you do.')],
   ],
   beats: [
     { t: 'weather', state: 'clear' },
     {
       t: 'cut', title: true, shots: titleShots(-30, 70), lines: [
         L('narrator', 'Frozen Tundra, three days after the storm. The ice remembers everything ARK ever learned.'),
+        L('narrator', 'Below Station Nine, a door that was on no map stood open — as if something down there expected company.'),
         L('phantom', 'I’ve been down there before. I was nineteen. I counted the days by the frost on the glass.', present('phantom')),
         L(['ranger', 'operative', 'heavy', 'engineer', 'scout', 'medic', 'pyro'], 'The Cradle is under Station Nine. WREN never talked about what is down there.', { not: present('phantom') }),
         L('ark', 'FIELD TEST 0011. CRADLE PROTOCOL. REPLAYING SUBJECT W. CONVERGENCE IN TWO.'),
@@ -1704,6 +1751,12 @@ const ch11: Chapter = {
       ],
     },
     { t: 'checkpoint', label: 'Memory shards', at: 'cradle' },
+    {
+      t: 'radio', lines: [
+        L('phantom', 'If it wears my face, it learned from my worst days. Don’t listen when it talks. It will sound like me.', present('phantom')),
+        L(['ranger', 'medic', 'heavy', 'scout', 'engineer', 'operative'], 'You’re standing right here. That’s how we’ll tell.', { all: [present('phantom'), notLead('phantom')] }),
+      ],
+    },
     {
       t: 'obj', obj: {
         kind: 'boss', label: 'Stop ECHO',
@@ -1810,6 +1863,9 @@ const ch12: Chapter = {
     [L(['heavy', 'engineer', 'scout'], 'Whatever happens at the uplink — it was good, fighting beside you lot.'), L(['ranger', 'medic', 'operative', 'phantom'], 'Save it. Say it after.')],
     [L(['scout', 'medic', 'engineer'], 'Autumn in the Vale. We used to come here for the leaves, before.'), L(['phantom', 'ranger', 'heavy', 'operative'], 'Then we come back for them after.')],
     [L(['medic', 'engineer', 'ranger', 'scout'], 'Last stretch, {lead}. You ready?'), L('lead', 'No. Let’s go anyway.')],
+    [L('ranger', 'Six winters ago I swore nobody gets left in the trees. Whatever happens at the uplink, that still stands.', present('ranger')), L(['medic', 'heavy', 'scout', 'engineer', 'phantom', 'operative'], 'It stands. We’ll see to it.')],
+    [L('pyro', 'I keep thinking about that lemon tree. If the forest grows back, I’m planting one in the Wasteland.', present('pyro')), L(['scout', 'medic', 'heavy', 'engineer', 'ranger', 'phantom', 'operative'], 'We’ll carry the water.')],
+    [L('scout', 'When this is over I’m running the long trail again. Slowly. Just to look at the trees.', present('scout')), L(['heavy', 'engineer', 'medic', 'ranger', 'phantom', 'operative'], 'Slowly? You?'), L('scout', 'Fine. Medium.', present('scout'))],
   ],
   beats: [
     { t: 'weather', state: 'mist' },
