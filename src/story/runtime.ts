@@ -13,3 +13,4 @@ export { buildLaunch, mergeSquad, describeChanges, epilogueFates, endingFor } fr
 export { CHAPTERS } from './storyChapters';
 export { fillTokens, chapterIntel } from './storyLogic';
 export { CAST } from './storyCast';
+export { barkBank } from './storyBarks';

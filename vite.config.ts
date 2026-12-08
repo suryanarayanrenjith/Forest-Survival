@@ -115,6 +115,15 @@ export default defineConfig(({ command }) => ({
       },
     }),
   ],
+  resolve: {
+    alias: [
+      // The story voice worker (Kokoro TTS via transformers.js) runs ONNX
+      // Runtime on its WASM backend only: point the bare import at the
+      // WASM-only build (11 MB binary) instead of the WebGPU/JSEP build (21 MB).
+      // Nothing else in the app imports onnxruntime-web.
+      { find: /^onnxruntime-web$/, replacement: 'onnxruntime-web/wasm' },
+    ],
+  },
   build: {
     // Rapier physics is a single WASM-embedding module (~2MB minified) that
     // cannot be subdivided — and it is only fetched lazily when a solo-mode

@@ -14,6 +14,7 @@ import * as THREE from 'three';
 import type { ClassId } from '../utils/CharacterModels';
 import type { Enemy } from '../types/game';
 import { CAST } from './storyCast';
+import { inferMood, intensify, strongerMood, type Mood } from './storyMood';
 import {
   applyEffects, evalCond, fillTokens, resolveAsker, resolveSpeaker,
   type EvalCtx, type Flags, type Squad,
@@ -61,6 +62,13 @@ export interface LineView {
   remote?: boolean;
   /** A squad call-out in the heat of a fight (spoken quicker). */
   bark?: boolean;
+  /** How the line is felt (drives the voice's delivery and the subtitle's styling). */
+  mood: Mood;
+  /**
+   * The line's own reading when the moment changed it (the live overlay): the
+   * voice falls back to it — performed in `mood` — if the pushed words aren't baked.
+   */
+  plain?: { text: string; mood: Mood };
 }
 export interface ObjectiveView {
   key: number;
@@ -143,6 +151,16 @@ export interface StoryHost {
   voiceLine?(v: LineView): number;
   /** True while line `key` is still being spoken. */
   voiceBusy?(key: number): boolean;
+  /**
+   * Lines that are coming (a cutscene's script, the radio queue, a squadmate's
+   * bark bank): synthesise their voices ahead. `soon` = within seconds.
+   */
+  voicePrefetch?(lines: readonly LineView[], soon: boolean): void;
+  /**
+   * The speaker's state right now (gameplay lines only): a badly hurt Warden,
+   * a squad pinned in a firefight. Null = nothing to add.
+   */
+  moodOf?(speaker: Speaker): Mood | null;
   clearSpot(x: number, z: number, minR: number, maxR: number): { x: number; z: number };
   /** Nearest relay spire that is still broadcasting. */
   spireNear(x: number, z: number): { x: number; z: number; index: number } | null;
@@ -403,10 +421,23 @@ export class StoryDirector {
    * A short squad call-out ("Contact!", "Reloading!", "I'm down!") on the radio
    * card. Dropped when the comms are busy so the script's own lines win.
    */
-  bark(who: ClassId, text: string): void {
+  bark(who: ClassId, text: string, mood?: Mood): void {
     if (this.cut || this.choiceOpen || this.finished || this.radio.length > 1) return;
-    const v = this.view({ who, text, hold: Math.min(2.6, 1.2 + text.length * 0.035) }, false);
+    const v = this.view({ who, text, hold: Math.min(2.6, 1.2 + text.length * 0.035), mood }, false);
     if (v) { v.bark = true; this.radio.push(v); }
+  }
+
+  /**
+   * A squadmate's whole bark bank, synthesised ahead in the background (so a
+   * call-out in the middle of a fight plays the moment it's shouted).
+   */
+  prefetchBarks(who: ClassId, lines: readonly { text: string; mood: Mood }[]): void {
+    const out: LineView[] = [];
+    for (const l of lines) {
+      const text = intensify(this.say(l.text), l.mood);
+      out.push({ key: -1, speaker: who, callsign: '', role: '', color: '', text, isLead: false, hold: 0, cinematic: false, bark: true, mood: l.mood });
+    }
+    this.host.voicePrefetch?.(out, false);
   }
 
   /** Esc / the SKIP button: end the cutscene now. */
@@ -803,9 +834,18 @@ export class StoryDirector {
     if (sp === 'ark') { callsign = 'ARK://'; role = 'Autonomous Reclamation Kernel'; color = '#ff4d5e'; }
     else if (sp === 'narrator') { callsign = ''; role = ''; color = '#e7efe9'; }
     else { const p = CAST[sp as ClassId]; callsign = p.callsign; role = p.role; color = p.color; }
+    // How it's felt: the script's own mood (or the words'), then — in
+    // gameplay — the speaker's state on top (bleeding out beats "calm").
+    const base: Mood = l.mood ?? inferMood(text, sp);
+    const live = cinematic ? null : this.host.moodOf?.(sp) ?? null;
+    const mood = strongerMood(base, live);
+    // The words are pushed when the feeling comes from the script or the
+    // moment — not when it was only read from the words themselves.
+    const said = l.mood || (live && mood === live) ? intensify(text, mood) : text;
+    const plain = mood !== base ? { text: l.mood ? intensify(text, base) : text, mood: base } : undefined;
     return {
-      key: this.lineKey++, speaker: sp, callsign, role, color, text,
-      isLead: sp === this.lead, hold: lineHold(text, l.hold), cinematic, remote: !!(l.remote || l.teamTwo),
+      key: this.lineKey++, speaker: sp, callsign, role, color, text: said,
+      isLead: sp === this.lead, hold: lineHold(said, l.hold), cinematic, remote: !!(l.remote || l.teamTwo), mood, plain,
     };
   }
 
@@ -827,7 +867,9 @@ export class StoryDirector {
 
   private queueRadio(l: Line): void {
     const v = this.view(l, false);
-    if (v) this.radio.push(v);
+    if (!v) return;
+    this.radio.push(v);
+    this.host.voicePrefetch?.([v], true);
   }
 
   private tickRadio(rawDt: number): void {
@@ -857,6 +899,7 @@ export class StoryDirector {
     this.host.ui.line(null);
     const views: LineView[] = [];
     for (const l of lines) { const v = this.view(l, true); if (v) views.push(v); }
+    if (views.length) this.host.voicePrefetch?.(views, true);
     this.cut = {
       shots, lines: views, shotIdx: 0, shotT: 0, lineIdx: 0, lineT: 0,
       titleT: title ? 4.2 : 0, reveal: false, revealTarget: null, done: false, heading: this.host.playerHeading(),
@@ -1201,9 +1244,33 @@ export class StoryDirector {
         this.chatterPlayed[e] = true;
         this.chatterAt++;
         this.chatterQ = ex.slice(1);
+        this.prefetchChatter(this.chatterQ);
         break;
       }
     }
+  }
+
+  /**
+   * The rest of an exchange, voiced ahead by whoever would most likely say
+   * each line (the same filter sayChatter uses, alternating speakers).
+   */
+  private prefetchChatter(lines: readonly Line[]): void {
+    if (!this.host.voicePrefetch) return;
+    const near = this.host.squadFollowing();
+    let prev: Speaker | null = this.chatterPrev;
+    const out: LineView[] = [];
+    for (const l of lines) {
+      const list = Array.isArray(l.who) ? l.who : [l.who];
+      const own = list[0] === this.lead;
+      const who = list.filter((w) => (w === 'lead' || (w === this.lead && own) || near.includes(w as ClassId)) && w !== prev);
+      if (!who.length) continue;
+      const v = this.view({ ...l, who }, false);
+      if (!v) continue;
+      this.lineKey--; // a preview, not a shown line
+      prev = v.speaker;
+      out.push(v);
+    }
+    if (out.length) this.host.voicePrefetch(out, false);
   }
 
   /**
@@ -1224,6 +1291,7 @@ export class StoryDirector {
     if (!v) return false;
     this.chatterPrev = v.speaker;
     this.radio.push(v);
+    this.host.voicePrefetch?.([v], true);
     return true;
   }
 

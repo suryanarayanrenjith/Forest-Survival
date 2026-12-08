@@ -16,6 +16,7 @@ import { AnimatePresence, m } from 'motion/react';
 import { ChevronUp, Crosshair, Gauge, Hand, SkipForward } from 'lucide-react';
 import { useLaneSlot, LANE_TRANSITION } from '../hudLane';
 import { CAST } from '../../story/storyCast';
+import { moodClass } from '../../story/storyMood';
 import type { ChoiceView, LineView, ObjectiveView, TitleView } from '../../story/StoryDirector';
 import type { ClassId } from '../../utils/CharacterModels';
 import { CLASS_ICON, speakerIcon } from './storyIcons';
@@ -221,7 +222,7 @@ function RadioCard({ line, isTouch }: { line: LineView; isTouch: boolean }) {
             </span>
           )}
           <span
-            className={`block leading-snug ${ark ? 'font-hud uppercase tracking-wide text-rose-100' : narrator ? 'italic text-white/80' : 'text-white/90'} ${isTouch ? 'text-[11px]' : 'text-[12.5px]'}`}
+            className={`block leading-snug ${ark ? 'font-hud uppercase tracking-wide text-rose-100' : narrator ? 'italic text-white/80' : 'text-white/90'} ${isTouch ? 'text-[11px]' : 'text-[12.5px]'} ${moodClass(line.mood)}`}
           >
             {line.text}
           </span>
@@ -423,7 +424,7 @@ function CinematicLayer({ line, titleUp, isTouch, onAdvance, onSkip }: {
                 </p>
               )}
               <p
-                className={`mt-1 leading-relaxed ${line.speaker === 'ark' ? 'font-hud uppercase tracking-wider text-rose-100' : line.speaker === 'narrator' ? 'italic text-white/90' : 'text-white'} ${isTouch ? 'text-[15px]' : 'text-[19px]'}`}
+                className={`mt-1 leading-relaxed ${line.speaker === 'ark' ? 'font-hud uppercase tracking-wider text-rose-100' : line.speaker === 'narrator' ? 'italic text-white/90' : 'text-white'} ${isTouch ? 'text-[15px]' : 'text-[19px]'} ${moodClass(line.mood)}`}
                 style={{ textShadow: '0 2px 10px rgba(0,0,0,0.95), 0 0 2px #000' }}
               >
                 {line.text}

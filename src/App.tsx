@@ -21821,7 +21821,7 @@ const ForestSurvivalGame = () => {
         const killed = e.health <= 0;
         if (killed) handleEnemyKilled(e, crit);
         else if (r.aggro) { e.allyAggressor = r.aggro; e.allyAggroUntil = Date.now() + ALLY_AGGRO_MS; }
-        squad.noteHit(r.shooter, killed);
+        squad.noteHit(r.shooter, killed, e);
       };
       /** A squad round met cover or the ground: a bullet hole, dust and the surface's sound. */
       const squadRoundHitWorld = (at: THREE.Vector3, dir: THREE.Vector3, prop: { x: number; z: number; type?: string } | null, r: { weapon: string; heavy: boolean }) => {
@@ -21871,6 +21871,7 @@ const ForestSurvivalGame = () => {
 
       // ── The squad (and the player's own body for third-person shots) ──
       const storyFought = new Set<ClassId>([launch.lead]);
+      const storyBarksVoiced = new Set<ClassId>();
       const squad = new rt.StoryCompanions({
         rpm,
         player: camera.position,
@@ -21908,10 +21909,19 @@ const ForestSurvivalGame = () => {
           }
           return moved;
         },
-        bark: (who, text) => storyDirector?.bark(who, text),
+        bark: (who, text, mood) => storyDirector?.bark(who, text, mood),
         sound: (name, x, y, z, volume, rate = 1) => soundManager.playAt(name, x, y, z, volume, rate),
         events: {
-          roster: (ids) => setStorySquadIds([...ids]),
+          roster: (ids) => {
+            setStorySquadIds([...ids]);
+            // A Warden joins: voice their bark bank in the background, so their
+            // call-outs in the fight ahead play the instant they're shouted.
+            for (const id of ids) {
+              if (storyBarksVoiced.has(id)) continue;
+              storyBarksVoiced.add(id);
+              storyDirector?.prefetchBarks(id, rt.barkBank(id));
+            }
+          },
           downed: (id) => {
             const how = touchControls.enabled ? 'hold the action button' : `hold ${hudKeyLabel(kb().inspect)}`;
             pushTopBanner({
@@ -22521,7 +22531,7 @@ const ForestSurvivalGame = () => {
           },
           title: (t) => {
             // The narrator reads the chapter card.
-            if (t) storyVoice.speak(-2, 'narrator', `Chapter ${t.number}. ${t.title}.`);
+            if (t) storyVoice.speak(-2, 'narrator', `Chapter ${t.number}. ${t.title}.`, { mood: 'calm' });
             setStoryTitle(t);
           },
           letterbox: (on) => setStoryLetterbox(on),
@@ -22532,7 +22542,7 @@ const ForestSurvivalGame = () => {
             }
             // Whoever asks the question asks it out loud.
             // (closed before the next beat runs, so stopping here never cuts a new line)
-            if (c) storyVoice.speak(-3, (c.speaker ?? 'narrator') as VoiceKey, c.prompt);
+            if (c) storyVoice.speak(-3, (c.speaker ?? 'narrator') as VoiceKey, c.prompt, { mood: 'calm' });
             else storyVoice.stop();
             setStoryChoice(c);
           },
@@ -22566,7 +22576,14 @@ const ForestSurvivalGame = () => {
         playerHeading: storyHeading,
         groundY: visualGroundY,
         voiceLine: (v) => {
-          const s = storyVoice.speak(v.key, v.speaker as VoiceKey, v.text, { urgent: v.bark });
+          const radio = !!v.remote && !v.cinematic;
+          const s = storyVoice.speak(v.key, v.speaker as VoiceKey, v.text, {
+            urgent: v.bark, mood: v.mood, remote: radio, plain: v.plain,
+            // Said in person, out in the world: a touch of the map's room.
+            inWorld: !radio && !v.cinematic && v.speaker !== 'narrator' && v.speaker !== 'ark',
+          });
+          // The voice is performing the line's plain words (in this moment's mood): show those.
+          if (v.plain && storyVoice.usedPlain) v.text = v.plain.text;
           // A call from somewhere else rides a bed of radio static.
           if (s > 0 && v.remote && !v.cinematic) {
             if (!radioBed?.alive) radioBed = soundManager.startLoop('radio_hiss', 1, { filter: 'bandpass', freq: 2100, q: 0.6 });
@@ -22576,6 +22593,19 @@ const ForestSurvivalGame = () => {
           return s;
         },
         voiceBusy: (key) => storyVoice.busy(key),
+        voicePrefetch: (lines, soon) => storyVoice.prefetch(lines.map((l) => ({ who: l.speaker as VoiceKey, text: l.text, mood: l.mood })), soon),
+        moodOf: (sp) => {
+          if (sp === 'ark' || sp === 'narrator') return null;
+          const id = sp === 'lead' ? launch.lead : sp;
+          if (id === launch.lead) {
+            // The player's own Warden sounds like the player's state.
+            const f = health / Math.max(1, playerMaxHealth);
+            if (playerEliminated || f < 0.25) return 'critical';
+            if (f < 0.5) return 'hurt';
+            return null;
+          }
+          return squad.moodOf(id);
+        },
         camBlock: (ax, ay, az, bx, by, bz) => {
           // Walk camera → subject (stopping short of the subject itself) and
           // count samples inside a tree crown, a trunk or a boulder; the lens
@@ -23070,6 +23100,7 @@ const ForestSurvivalGame = () => {
           arsenal: () => [...unlockedWeapons],
           grant: (w: WeaponKey[]) => storyGrantArsenal(w, undefined, true),
           mates: () => squad.debug(),
+          nav: () => squad.navStats(),
           rounds: () => ({ fired: squadRounds.fired, struck: squadRounds.struck, inFlight: squadRounds.inFlight }),
           point: () => storyDirector?.debugPoint() ?? null,
           calm: () => { storyDirector?.debugQuiet(); storyRemoveHostiles(); },

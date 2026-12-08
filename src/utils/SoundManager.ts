@@ -154,6 +154,23 @@ class SoundManager {
   private dialogueDuck = false;
 
   /**
+   * The story voice-over bus: straight to the speakers, OUTSIDE the master
+   * lowpass, so a line stays intelligible through the slow-mo muffle (the
+   * world goes underwater, the radio doesn't). `reverb` is the environment
+   * send — in-person lines get a touch of the map's room.
+   */
+  getVoiceInput(): { ctx: AudioContext; input: AudioNode; reverb: AudioNode | null } | null {
+    if (!this.initialized) this.initialize();
+    if (!this.audioContext) return null;
+    if (!this.voiceInput) {
+      this.voiceInput = this.audioContext.createGain();
+      this.voiceInput.connect(this.audioContext.destination);
+    }
+    return { ctx: this.audioContext, input: this.voiceInput, reverb: this.reverbIn };
+  }
+  private voiceInput: GainNode | null = null;
+
+  /**
    * Expose the shared context + a music-only gain feeding the master bus.
    * Lazily initializes the context (safe: callers run after a user gesture).
    * Returns null when Web Audio is unavailable so music degrades silently.

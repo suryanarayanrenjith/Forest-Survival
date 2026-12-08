@@ -1,11 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useSyncExternalStore } from 'react';
 import {
   Settings, X, Gamepad2, Volume2, SlidersHorizontal, Monitor, Wind, Zap,
   Crosshair, Target, RotateCcw, Music, MousePointer2, Move, ChevronRight,
   Eye, Activity, Skull, Check, Headphones, Sparkles, Hand, Bone, Flame, Terminal, Navigation,
-  Maximize, Moon, Aperture, Wand2, Trees, Users, Gauge, Cpu, Mic, Radio, Play, type LucideIcon,
+  Maximize, Moon, Aperture, Wand2, Trees, Users, Gauge, Cpu, Mic, Radio, Play, Download, type LucideIcon,
 } from 'lucide-react';
-import { storyVoice, type VoiceKey } from '../story/storyVoice';
+import { storyVoice, type VoiceKey, type VoiceSource } from '../story/storyVoice';
+import { neuralVoice } from '../story/neuralVoice';
 import { CAST, VOICE_SAMPLES } from '../story/storyCast';
 import { soundManager } from '../utils/SoundManager';
 import {
@@ -716,14 +717,19 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({ onClose }) => {
   );
 };
 
-/** Story voice-over: loudness, which voices may be cast, and a cast preview. */
+/** Story voice-over: loudness, which engine / voices speak, the neural model's state, and a cast preview. */
 const PREVIEW_ORDER: VoiceKey[] = ['ranger', 'scout', 'heavy', 'operative', 'pyro', 'medic', 'engineer', 'phantom', 'ark', 'narrator'];
+const SOURCE_PILLS: readonly [VoiceSource, string][] = [['neural', 'Neural'], ['device', 'On-device'], ['enhanced', 'Online']];
 function VoiceOverCard({ volume, source, master, onVolume, onSource }: {
-  volume: number; source: 'device' | 'enhanced'; master: number;
-  onVolume: (v: number) => void; onSource: (v: 'device' | 'enhanced') => void;
+  volume: number; source: VoiceSource; master: number;
+  onVolume: (v: number) => void; onSource: (v: VoiceSource) => void;
 }) {
   const [idx, setIdx] = useState(-1);
   const supported = storyVoice.supported;
+  const neural = useSyncExternalStore(neuralVoice.subscribe, neuralVoice.getSnapshot);
+  const neuralOk = neuralVoice.supported;
+  // Every story line is pre-rendered with the neural cast; the in-browser model is only a fallback.
+  const baked = neuralVoice.hasBaked;
   // Keep the engine in step while this panel is open (App re-applies on close).
   useEffect(() => { storyVoice.configure((master / 100) * (volume / 100), source); }, [master, volume, source]);
   useEffect(() => () => storyVoice.stop(), []);
@@ -735,8 +741,26 @@ function VoiceOverCard({ volume, source, master, onVolume, onSource }: {
     const next = (idx + 1) % PREVIEW_ORDER.length;
     setIdx(next);
     const k = PREVIEW_ORDER[next];
+    if (source === 'neural') storyVoice.warm();
     storyVoice.speak(-10 - next, k, VOICE_SAMPLES[k]);
   };
+  const pct = neural.total > 0 ? Math.min(100, Math.round((neural.loaded / neural.total) * 100)) : 0;
+  const mb = Math.round(neural.total / 1e6) || 92;
+  let note: React.ReactNode;
+  if (source === 'neural') {
+    if (baked) note = `${voiceCount} dedicated neural voices (Kokoro-82M), rendered for every story line and squad call-out — each one acted to the moment: hurt, furious, relieved, grieving.`;
+    else if (!neuralOk) note = 'Neural voices need a desktop browser — this device speaks with its own voices instead.';
+    else if (neural.status === 'ready') note = `${voiceCount} dedicated neural voices (Kokoro) — every line is acted to the moment: hurt, furious, relieved, grieving.`;
+    else if (neural.status === 'loading') note = `Downloading the neural voice model · ${pct}% of ${mb} MB (once — cached afterwards). Device voices fill in until it's ready.`;
+    else if (neural.status === 'error') note = 'The neural voice model couldn\u2019t load — device voices are speaking instead.';
+    else note = `A ${mb} MB neural model gives each of the ten speakers a dedicated voice. It downloads once, the first time you open Story.`;
+  } else if (source === 'device') {
+    note = `Spoken by ${voiceCount} voice${voiceCount === 1 ? '' : 's'} installed on this device, kept apart by pitch and pace.`;
+  } else {
+    note = storyVoice.hasNaturalVoices()
+      ? `${voiceCount} natural voices across the cast — streamed by your browser.`
+      : 'This browser offers no natural voices — the on-device voices are used.';
+  }
   return (
     <div className={`rounded-xl border border-white/[0.07] bg-white/[0.02] ${CARD_PAD}`}>
       <div className={`flex items-center justify-between gap-2 ${CARD_HEAD_GAP}`}>
@@ -756,10 +780,11 @@ function VoiceOverCard({ volume, source, master, onVolume, onSource }: {
             className="sm-slider h-1.5 w-full cursor-pointer rounded-full"
             style={{ background: `linear-gradient(to right, #34d399 0%, #34d399 ${volume}%, rgba(255,255,255,0.1) ${volume}%, rgba(255,255,255,0.1) 100%)` }}
           />
-          <div className={`grid gap-1.5 ${IS_TOUCH ? 'mt-2' : 'mt-3'}`} style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
-            {([['device', 'On-device voices'], ['enhanced', 'Natural (online)']] as const).map(([v, label]) => (
+          <div className={`grid gap-1.5 ${IS_TOUCH ? 'mt-2' : 'mt-3'}`} style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
+            {SOURCE_PILLS.map(([v, label]) => (
               <button
                 key={v} type="button" onClick={() => onSource(v)}
+                aria-pressed={source === v}
                 className={`rounded-lg border font-semibold transition-all ${PILL_CLS} ${source === v
                   ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
                   : 'border-white/10 bg-white/[0.03] text-white/60 hover:bg-white/[0.06]'}`}
@@ -768,27 +793,34 @@ function VoiceOverCard({ volume, source, master, onVolume, onSource }: {
               </button>
             ))}
           </div>
-          <div className={`flex items-center gap-2 ${IS_TOUCH ? 'mt-2' : 'mt-3'}`}>
+          {source === 'neural' && !baked && neuralOk && neural.status === 'loading' && (
+            <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-white/10" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="Neural voice download">
+              <div className="h-full rounded-full bg-emerald-400/80 transition-[width] duration-300" style={{ width: `${pct}%` }} />
+            </div>
+          )}
+          <div className={`flex flex-wrap items-center gap-2 ${IS_TOUCH ? 'mt-2' : 'mt-3'}`}>
             <button
               type="button" onClick={preview} disabled={volume === 0}
               className={`flex flex-shrink-0 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-3 font-semibold text-white/80 transition-colors hover:bg-white/[0.07] disabled:opacity-40 ${PILL_CLS}`}
             >
               <Play className="h-3.5 w-3.5" strokeWidth={2.4} /> Hear the cast
             </button>
-            <span className="font-hud min-w-0 truncate text-[11px] text-white/55">
+            {source === 'neural' && !baked && neuralOk && (neural.status === 'idle' || neural.status === 'error') && volume > 0 && (
+              <button
+                type="button" onClick={() => storyVoice.warm(true)}
+                className={`flex flex-shrink-0 items-center gap-1.5 rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/20 ${PILL_CLS}`}
+              >
+                <Download className="h-3.5 w-3.5" strokeWidth={2.4} /> {neural.status === 'error' ? 'Retry download' : `Download (${mb} MB)`}
+              </button>
+            )}
+            <span className="font-hud min-w-0 flex-1 truncate text-[11px] text-white/55">
               {who ? (
                 <><Radio className="mr-1 inline h-3 w-3 align-[-2px]" style={{ color }} strokeWidth={2.4} />
                   <span className="font-semibold" style={{ color }}>{name}</span> · {storyVoice.voiceName(who)}</>
               ) : 'Every Warden, ARK-07 and the narrator have their own voice.'}
             </span>
           </div>
-          <p className="font-hud mt-2 text-[10.5px] leading-snug text-white/45">
-            {source === 'device'
-              ? `Spoken by ${voiceCount} voice${voiceCount === 1 ? '' : 's'} installed on this device, kept apart by pitch and pace.${storyVoice.hasNaturalVoices() ? ' Natural gives each of the ten speakers a voice of their own.' : ''}`
-              : storyVoice.hasNaturalVoices()
-                ? `${voiceCount} natural voices across the cast — streamed by your browser.`
-                : 'This browser offers no natural voices — the on-device voices are used.'}
-          </p>
+          <p className="font-hud mt-2 text-[10.5px] leading-snug text-white/45">{note}</p>
         </>
       )}
     </div>

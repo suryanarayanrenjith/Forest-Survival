@@ -34,7 +34,7 @@ file exists: it is the commentary the config itself cannot carry.
 ### `connect-src` is an allowlist — keep it in sync
 
 It was previously `'self' https: wss:`, meaning an XSS or one compromised npm package could
-exfiltrate to any host on the internet. It is now restricted to the **four** origins this app
+exfiltrate to any host on the internet. It is now restricted to the **five** origins this app
 genuinely talks to:
 
 | Origin | Used by | Notes |
@@ -43,6 +43,7 @@ genuinely talks to:
 | `*.convex.site` (https + wss) | Convex HTTP actions (`convex/http.ts`) | Same wildcard reasoning. |
 | `0.peerjs.com` (https + wss) | PeerJS signalling | The code calls bare `new Peer()`, so it uses PeerJS's `CLOUD_HOST`. Multiplayer path only. |
 | `dl.polyhaven.org` | HDRI environment maps | ⚠ Easy to miss — see [`src/utils/HDRIEnvironment.ts`](src/utils/HDRIEnvironment.ts). High/Ultra tiers only. |
+| `huggingface.co` + `*.hf.co` | Story neural voice-over **fallback**: the Kokoro-82M model (≈92 MB, q8 ONNX), its tokenizer/config and the ten voice embeddings — only when a line isn't pre-rendered (baked lines are same-origin `/voice/*.mp3`) | Fetched from the voice **worker** ([`src/story/tts.worker.ts`](src/story/tts.worker.ts)) once, then served from Cache Storage. `huggingface.co/…/resolve/main/…` **redirects** to the HF CDN (`us.aws.cdn.hf.co`, `cas-bridge.xethub.hf.co`, `cdn-lfs*.hf.co` — region-dependent), hence the `*.hf.co` wildcard. The ONNX Runtime WASM binary is **self-hosted** (bundled by Vite), so no script CDN is allowed. |
 
 Vercel Analytics and Speed Insights are **same-origin** (`/_vercel/*`), covered by `'self'`.
 WebRTC STUN/TURN is **not** governed by `connect-src`, so peer connectivity is unaffected.
@@ -53,7 +54,9 @@ only, because local dev serves no CSP.**
 ### Other CSP notes
 
 - `'wasm-unsafe-eval'` in `script-src` is **load-bearing for Rapier** (the physics WASM
-  module behind ragdolls, throwables and debris). Do not remove it.
+  module behind ragdolls, throwables and debris) **and for the story voice worker** (ONNX
+  Runtime's WASM backend). Do not remove it. The voice worker needs no `'unsafe-eval'` —
+  the bundle was checked for `eval`/`new Function`.
 - `img-src` does not allow arbitrary `https:`. Auth is username/password with **no OAuth
   provider**, so there are no external avatar hosts; `users.image` is never written by app
   code, and `UserAvatar` already falls back to initials on load error.
@@ -132,6 +135,10 @@ Notes for anyone touching the fonts:
 | `lucia` (direct dependency) | `convex/auth.ts` imports `Scrypt` from it for password hashing. It used to arrive only transitively through `@convex-dev/auth`; declared explicitly (same `^3.2` range, deduped) so a future auth release that drops it can't silently break sign-in. |
 | `motion` (exact pin) | UI animation library, pinned exactly to a release that had been public for over two weeks when adopted. Bump deliberately, not via `^`. |
 | `assemblyscript` (devDependency, exact pin) | Compiles the WebAssembly bake kernels (`wasm/assembly/bakery.ts`) during `vite build` — Vercel's image has Node but no Rust/C toolchain, and AssemblyScript is pure JS + `binaryen` (wasm), so the module is built from source on every deploy and no binary is committed. Exact-pinned to a release that had been public for over two weeks when adopted. It never ships to users — only its output (`dist/assets/bakery-*.wasm`, ~13 KB gzipped) does, and the game falls back to its JS bakers if that output can't load. |
+| `kokoro-js` + `@huggingface/transformers` (exact pins) | The story's neural voice-over (Kokoro-82M, Apache-2.0) runs in a Web Worker on ONNX Runtime's WASM backend. `@huggingface/transformers` is declared directly (same version kokoro-js resolves, deduped) because the worker imports its `env` to self-host the ORT binary and pin it to one thread. Both were public for months when adopted. Every scripted line and squad bark is **pre-rendered** (`npm run voice:bake` → `public/voice/*.mp3`, same origin), so the in-browser model is only a fallback — fetched when no baked lines are available or the player asks for it in Settings. Only browser code ships (`tts.worker-*.js` + ORT's `.wasm` and its `.mjs` loader, both self-hosted); Vite aliases `onnxruntime-web` to its WASM-only build. |
+| `overrides.sharp: 0.35.5` | `@huggingface/transformers` pulls `sharp` (Node-only image decoding — never in the browser bundle) and asks for `^0.34.1`, every release of which is affected by the libvips/libheif advisories. 0.35.5 is the first patched release that was over two weeks old; transformers' Node image path (unused here) is API-compatible. Drop the override once transformers depends on a patched `sharp`. |
+| `@breezystack/lamejs` (devDependency, exact pin) | MP3 encoder for `scripts/voice-bake.mjs` (pure JS, zero dependencies, public since 2023). LGPL-3.0 — it runs only on the developer's machine; nothing from it ships, only the MP3s it writes. |
+| `.npmrc`: `onnxruntime-node-install-cuda=skip`; `tar` advisories | `onnxruntime-node` arrives through `@huggingface/transformers` (used only by the local voice bake). Its postinstall would download and untar ONNX Runtime's CUDA build (hundreds of MB) on every **Linux x64** install — every Vercel build — and it is the only user of `tar@7`, which `npm audit` flags (GHSA-25mm-r35j-6hgm and siblings, all fixed only in 8.x). The `.npmrc` flag makes that script exit before `tar` is ever loaded, so the vulnerable code never runs. **Exception to the two-week rule:** every `tar` 8.x was under two weeks old when this was written (8.0.3: 2026-11-30), so no override yet — add `overrides.tar` once one has aged. |
 | `vite`, `baseline-browser-mapping` floors | Raised to the first patched versions so a lockfile-less install can't resolve a vulnerable release. |
 
 Dependabot alerts on GitHub track the same advisory database as `npm audit`; if the two

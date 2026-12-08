@@ -373,9 +373,11 @@ export interface UserSettings {
   ambienceVolume: number;
   /** Story voice-over loudness (0 = voice-over off; subtitles always show). */
   voiceVolume: number;
-  /** Which voices the story may cast: `device` = installed on this device
-   *  only; `enhanced` = also the browser's natural/online voices. */
-  voiceSource: 'device' | 'enhanced';
+  /** Which voices the story may cast: `neural` = the Kokoro neural model
+   *  (one dedicated voice per speaker; falls back to device voices while it
+   *  loads or where it can't run); `device` = speech voices installed on this
+   *  device only; `enhanced` = also the browser's natural/online voices. */
+  voiceSource: 'neural' | 'device' | 'enhanced';
   sensitivity: number;
   fov: number;
   showFPS: boolean;
@@ -423,7 +425,7 @@ export const defaultUserSettings: UserSettings = {
   musicVolume: 70,
   ambienceVolume: 70,
   voiceVolume: 85,
-  voiceSource: 'device',
+  voiceSource: 'neural',
   sensitivity: 50,
   fov: 75,
   showFPS: false,
@@ -500,7 +502,7 @@ function mergeSettings(raw: unknown): UserSettings {
     musicVolume: num('musicVolume', d.musicVolume),
     ambienceVolume: num('ambienceVolume', d.ambienceVolume),
     voiceVolume: num('voiceVolume', d.voiceVolume),
-    voiceSource: str('voiceSource', d.voiceSource, ['device', 'enhanced'] as const),
+    voiceSource: str('voiceSource', d.voiceSource, ['neural', 'device', 'enhanced'] as const),
     sensitivity: num('sensitivity', d.sensitivity),
     fov: num('fov', d.fov),
     showFPS: bool('showFPS', d.showFPS),

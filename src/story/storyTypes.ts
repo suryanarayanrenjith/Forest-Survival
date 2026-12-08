@@ -8,6 +8,7 @@
  */
 import type { ClassId } from '../utils/CharacterModels';
 import type { MapType } from '../utils/MapSystem';
+import type { Mood } from './storyMood';
 
 /** Robot kinds a beat may ask for (mirrors SmartEnemyManager's EnemyType). */
 export type StoryEnemy =
@@ -74,6 +75,12 @@ export interface Line {
   remote?: boolean;
   /** Only a member of the second team (still out on its own) may say it — over the radio. */
   teamTwo?: boolean;
+  /**
+   * How it's felt (storyMood.ts). Unset = read from the words. In gameplay the
+   * speaker's state can still override it (a Warden bleeding out never sounds
+   * calm).
+   */
+  mood?: Mood;
 }
 
 /**

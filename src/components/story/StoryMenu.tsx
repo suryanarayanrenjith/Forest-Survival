@@ -13,7 +13,7 @@
  *
  * Guests play the same campaign, but their progress lives only in this tab.
  */
-import { useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Award, BookOpen, Check, ChevronDown, Clock, Cpu, Crosshair, FileText, Lock, Map as MapIcon, Play, RotateCcw, ScrollText, Shield,
   Skull, Trash2, Unlock, Volume2,
@@ -32,6 +32,7 @@ import {
 import { MENU_RADIUS, MENU_TILE } from '../menuTokens';
 import { CAST, VOICE_SAMPLES } from '../../story/storyCast';
 import { storyVoice } from '../../story/storyVoice';
+import { neuralVoice } from '../../story/neuralVoice';
 import { CHAPTERS, CAMPAIGN_TITLE } from '../../story/storyChapters';
 import { chapterIntel, chapterRecap, fillTokens, squadStatusLabel } from '../../story/storyLogic';
 import {
@@ -101,6 +102,9 @@ export default function StoryMenu({ isAuthenticated, selectedCharacter, onSelect
   const [pick, setPick] = useState<ClassId>(selectedCharacter);
   const pickerRef = useRef<HTMLDivElement | null>(null);
   const [recapAll, setRecapAll] = useState(false);
+  // The neural voice cast: start fetching the model while the player reads
+  // the briefing (cached by the browser after the first time).
+  useEffect(() => { storyVoice.warm(); }, []);
 
   // The chapter this launch would play.
   const chapterIndex = replay ?? (slot ? (slot.completed ? 0 : slot.chapter) : 0);
@@ -500,6 +504,7 @@ export default function StoryMenu({ isAuthenticated, selectedCharacter, onSelect
               <p className="font-hud -mt-2 px-1 text-[10.5px] text-white/50" style={{ textShadow: '0 1px 2px rgba(0,0,0,0.8)' }}>
                 Auto lets each chapter set its own hour and weather — dawn in the forest, a sandstorm in the canyon, a blizzard on the tundra.
               </p>
+              <VoiceStatus />
             </div>
 
             <div className="order-8 empty:hidden">
@@ -533,6 +538,34 @@ export default function StoryMenu({ isAuthenticated, selectedCharacter, onSelect
       </div>
 
       <MenuStartBar accent="emerald" icon={slot && slot.checkpoint > 0 && !replaying ? Check : Play} label={startLabel} onClick={start} />
+    </div>
+  );
+}
+
+/** One line on the voice cast: the neural model downloading / ready, or the device voices. */
+function VoiceStatus() {
+  const snap = useSyncExternalStore(neuralVoice.subscribe, neuralVoice.getSnapshot);
+  if (!storyVoice.enabled) return null;
+  const neural = storyVoice.wantsNeural;
+  const pct = snap.total > 0 ? Math.min(100, Math.round((snap.loaded / snap.total) * 100)) : 0;
+  let text: string;
+  if (!neural) text = 'Voice-over: device voices (Settings → Audio to change).';
+  else if (neuralVoice.hasBaked) text = 'Voice-over: neural cast — ten dedicated voices, every line acted to the moment.';
+  else if (snap.status === 'ready') text = 'Voice-over: neural cast ready — ten dedicated voices.';
+  else if (snap.status === 'loading') text = `Voice-over: downloading the neural cast · ${pct}%`;
+  else if (snap.status === 'error') text = 'Voice-over: neural cast unavailable — using device voices.';
+  else text = 'Voice-over: neural cast — download it in Settings → Audio.';
+  return (
+    <div className="px-1" aria-live="polite">
+      <p className="font-hud flex items-center gap-1.5 text-[10.5px] text-white/55" style={{ textShadow: '0 1px 2px rgba(0,0,0,0.8)' }}>
+        <Volume2 className="h-3 w-3 flex-shrink-0 text-emerald-300/80" strokeWidth={2.4} />
+        <span className="min-w-0">{text}</span>
+      </p>
+      {neural && !neuralVoice.hasBaked && snap.status === 'loading' && (
+        <div className="mt-1 h-[3px] w-full overflow-hidden rounded-full bg-white/10">
+          <div className="h-full rounded-full bg-emerald-400/70 transition-[width] duration-300" style={{ width: `${pct}%` }} />
+        </div>
+      )}
     </div>
   );
 }

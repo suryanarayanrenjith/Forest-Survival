@@ -797,3 +797,17 @@ canvas {
 /* Story: a downed squadmate's marker breathes so it reads at a glance. */
 @keyframes storyDownPulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.18); opacity: 0.75; } }
 .story-down-pulse { animation: storyDownPulse 0.9s ease-in-out infinite; }
+/* Story subtitles: how a line is FELT (storyMood.moodClass) — colour and weight
+   only, so the layout never shifts; the critical tremble sits on the text
+   element itself, never on a Motion-positioned wrapper. */
+.mood-critical { color: #ffd2d2 !important; }
+.mood-hurt { color: #ffe0da !important; }
+.mood-urgent { font-weight: 600; }
+.mood-angry { font-weight: 700; color: #ffe4cc !important; }
+.mood-warm { color: #fff2d2 !important; }
+.mood-grim { color: rgba(222, 230, 234, 0.8) !important; font-style: italic; }
+.mood-menace { text-shadow: 0 0 12px rgba(255, 60, 84, 0.55), 0 2px 10px rgba(0, 0, 0, 0.95) !important; }
+@media (prefers-reduced-motion: no-preference) {
+  .mood-critical { animation: storyMoodTremble 0.16s steps(2, end) 4; }
+}
+@keyframes storyMoodTremble { 0% { transform: translateX(0.7px); } 100% { transform: translateX(-0.7px); } }

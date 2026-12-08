@@ -27,9 +27,12 @@ import { CHAPTER_COUNT } from './storyLogic';
 import type {
   Anchor, BossSpec, Chapter, Cond, Line, Mix, RecapLine, Shot, Speaker, Trickle,
 } from './storyTypes';
+import type { Mood } from './storyMood';
 
 // ── Tiny builders (keep the script readable) ────────────────────────────────
 const L = (who: Speaker | Speaker[], text: string, when?: Cond, hold?: number): Line => ({ who, text, when, hold });
+/** How a line is felt when the words alone don't say it (storyMood.ts) — the voice acts it. */
+const M = (mood: Mood, l: Line): Line => ({ ...l, mood });
 /** A line over the radio from someone who is elsewhere (away / injured may speak). */
 const R = (who: Speaker | Speaker[], text: string, when?: Cond): Line => ({ who, text, when, remote: true });
 const at = (d: number, b: number): Anchor => ({ k: 'start', d, b });
@@ -125,7 +128,7 @@ const ch1: Chapter = {
     { t: 'join', who: ['ranger', 'engineer', 'operative', 'pyro'], max: 2 },
     {
       t: 'radio', wait: true, lines: [
-        L(CMD, 'Good to see you breathing, {lead}. Camp is lost. They came through the east tree line like a tide.'),
+        M('grim', L(CMD, 'Good to see you breathing, {lead}. Camp is lost. They came through the east tree line like a tide.')),
         L(['operative', 'engineer', 'pyro', 'ranger'], 'Stay tight, {lead}. If one of us goes down, get to us fast — nobody bleeds out in these trees.'),
         L(['pyro', 'engineer', 'heavy'], 'Count is wrong. Units don’t swarm like that. Something is driving them.'),
         L('operative', 'Something is. That mast on the ridge wasn’t there yesterday. ARK-07 relay — and it is shouting.', present('operative')),
@@ -146,8 +149,8 @@ const ch1: Chapter = {
     {
       t: 'radio', wait: true, lines: [
         L('ark', 'SUBJECT RESPONSE: ADEQUATE. INCREASING PRESSURE.'),
-        L(['operative', 'pyro', 'ranger'], 'It is grading us. Wonderful.'),
-        L('scout', 'Wardens, this is SWIFT! I’m pinned in a scavenger cache east of camp. Two crates and a lot of very angry robots!', missing('scout')),
+        M('grim', L(['operative', 'pyro', 'ranger'], 'It is grading us. Wonderful.')),
+        M('alarmed', L('scout', 'Wardens, this is SWIFT! I’m pinned in a scavenger cache east of camp. Two crates and a lot of very angry robots!', missing('scout'))),
         L(['ranger', 'heavy', 'medic'], 'Hold on, SWIFT. We’re coming.', missing('scout')),
         L(['ranger', 'operative', 'pyro'], 'There’s a scavenger cache east of camp. {engineer?You stashed something there we’ll want.|SPROCKET stashed something there we’ll want.}', isLead('scout')),
       ],
@@ -162,7 +165,7 @@ const ch1: Chapter = {
     { t: 'join', who: ['scout'], force: true },
     { t: 'supply' },
     { t: 'join', who: ['operative', 'pyro', 'ranger', 'engineer'] },
-    { t: 'radio', lines: [L('scout', 'Took you long enough! Something big is coming. I heard it through the ground.', { all: [present('scout'), notLead('scout')] })] },
+    { t: 'radio', lines: [M('urgent', L('scout', 'Took you long enough! Something big is coming. I heard it through the ground.', { all: [present('scout'), notLead('scout')] }))] },
     {
       t: 'radio', wait: true, lines: [
         L(['operative', 'engineer', 'ranger', 'pyro'], 'Look at them. Every unit in this forest is walking the same way — toward that mast on the hill.'),
@@ -271,10 +274,10 @@ const ch2: Chapter = {
     { id: 'iterations', title: 'Iterations', text: 'ARK measures how long a target survives, then builds the next generation of robots from the result. Fort Greyline’s factory was on iteration seven — so there were six before it.' },
   ],
   chatter: [
-    [L(['heavy', 'ranger', 'engineer'], 'I did basic at Greyline. Worst food in the province.'), L(['scout', 'engineer', 'medic', 'operative'], 'It builds robots now. The food can only have improved.')],
+    [M('happy', L(['heavy', 'ranger', 'engineer'], 'I did basic at Greyline. Worst food in the province.')), M('happy', L(['scout', 'engineer', 'medic', 'operative'], 'It builds robots now. The food can only have improved.'))],
     [L(['engineer', 'scout', 'ranger'], 'Every robot that walks out of that gate, we fight again next week.'), L(['ranger', 'heavy', 'medic', 'operative'], 'Then we shut the gate.')],
     [L(['medic', 'engineer', 'ranger'], 'Drink something. Adrenaline lies about how thirsty you are.')],
-    [L('heavy', 'Ten days alone in that armory. I talked to the shield. Good listener. Terrible at cards.', present('heavy')), L(['scout', 'engineer', 'pyro', 'ranger', 'medic', 'operative'], 'Did it laugh at your jokes?'), L('heavy', 'Nobody laughs at my jokes. That’s how I know they’re good.', present('heavy'))],
+    [M('happy', L('heavy', 'Ten days alone in that armory. I talked to the shield. Good listener. Terrible at cards.', present('heavy'))), M('happy', L(['scout', 'engineer', 'pyro', 'ranger', 'medic', 'operative'], 'Did it laugh at your jokes?')), M('happy', L('heavy', 'Nobody laughs at my jokes. That’s how I know they’re good.', present('heavy')))],
     [L('scout', 'I ran the long trail to this fort once, in a single day, for a bet. Today it felt like being chased.', present('scout')), L(['ranger', 'engineer', 'heavy', 'medic', 'pyro', 'operative'], 'Today you were being chased.')],
   ],
   beats: [
@@ -295,7 +298,7 @@ const ch2: Chapter = {
     {
       t: 'radio', lines: [
         L('operative', 'The burst came from the comms tower in the middle of the yard. Get me on it and I can hear what ARK is telling them.', { all: [flag('route', 'signal'), present('operative')] }),
-        L(CMD, 'The beacon is coming from inside the walls. Somebody in there is still alive.', flag('route', 'beacon')),
+        M('urgent', L(CMD, 'The beacon is coming from inside the walls. Somebody in there is still alive.', flag('route', 'beacon'))),
       ],
     },
     {
@@ -418,10 +421,10 @@ const ch2: Chapter = {
     { t: 'boom', at: from('armory', 60, 120), n: 6, when: flag('factory_destroyed') },
     {
       t: 'radio', wait: true, when: flag('factory_destroyed'), lines: [
-        R('heavy', 'Told you. Ten days and a door.', notLead('heavy')),
+        M('relieved', R('heavy', 'Told you. Ten days and a door.', notLead('heavy'))),
         L('heavy', 'Door held. Mostly. Is that smoke coming off me?', isLead('heavy')),
         L('medic', 'Stop talking. You are bleeding into my good gauze.', present('medic')),
-        L(['ranger', 'engineer'], 'Easy. Easy. Somebody find a medic before the adrenaline wears off.', { not: present('medic') }),
+        M('relieved', L(['ranger', 'engineer'], 'Easy. Easy. Somebody find a medic before the adrenaline wears off.', { not: present('medic') })),
         L('narrator', '{heavy?You would be limping for a while.|ANVIL would not walk for a while.} The factory would not build again.'),
       ],
     },
@@ -467,10 +470,10 @@ const ch3: Chapter = {
     { id: 'mast_builders', title: 'Who builds the masts', text: 'No crew. The first went up four years after the satellites went dark, raised by the robots themselves on ARK’s order. They have been raising new ones ever since — closer to people every time.' },
   ],
   chatter: [
-    [L(['medic', 'scout', 'engineer'], 'Don’t drink anything out here. Don’t touch anything green. Actually — don’t touch anything.'), L(['heavy', 'scout', 'engineer', 'ranger'], 'Too late.')],
+    [M('calm', L(['medic', 'scout', 'engineer'], 'Don’t drink anything out here. Don’t touch anything green. Actually — don’t touch anything.')), M('happy', L(['heavy', 'scout', 'engineer', 'ranger'], 'Too late.'))],
     [L(['scout', 'ranger', 'heavy'], 'Fog this thick, the masts can’t see us.'), L(['operative', 'engineer', 'ranger', 'medic'], 'They don’t need to see. They listen.')],
     [L(['engineer', 'heavy', 'scout'], 'My boots have been wet for three days.'), L(['ranger', 'medic', 'scout', 'operative'], 'Be glad they’re still on your feet.')],
-    [L('medic', 'I keep a list. Every name I couldn’t bring back. I read it every night, so none of them goes quiet.', present('medic')), L(['ranger', 'heavy', 'scout', 'engineer', 'pyro'], 'Then let’s not add to it tonight.')],
+    [M('grim', L('medic', 'I keep a list. Every name I couldn’t bring back. I read it every night, so none of them goes quiet.', present('medic'))), M('calm', L(['ranger', 'heavy', 'scout', 'engineer', 'pyro'], 'Then let’s not add to it tonight.'))],
     [L('pyro', 'This swamp is the opposite of home. Back home, nothing was ever wet enough to rot.', present('pyro')), L(['scout', 'engineer', 'heavy', 'medic', 'ranger'], 'And here nothing is ever dry enough to burn. Sorry.'), L('pyro', 'Don’t be. I’ll find something.', present('pyro'))],
   ],
   beats: [
@@ -597,7 +600,7 @@ const ch3: Chapter = {
     },
     {
       t: 'radio', wait: true, when: { all: [flag('sable_cut'), notLead('operative')] }, lines: [
-        L('narrator', 'SABLE walked into the fog without a word. Nobody watched her go for very long.'),
+        M('grim', L('narrator', 'SABLE walked into the fog without a word. Nobody watched her go for very long.')),
       ],
     },
     {
@@ -641,7 +644,7 @@ const ch4: Chapter = {
     [L(['scout', 'ranger', 'engineer'], 'Open sand all the way to the hub. Nowhere to hide, nowhere to rest.'), L(['heavy', 'pyro', 'engineer', 'medic'], 'Same goes for them. Remember that.')],
     [L(['operative', 'engineer', 'scout'], 'Count the masts on the ridgelines. Every dish turns to follow us.'), L(['ranger', 'heavy', 'pyro', 'medic'], 'Let them look.')],
     [L(['medic', 'engineer', 'heavy', 'scout'], 'Drink before you’re thirsty out here. Thirsty is already too late.')],
-    [L('engineer', 'Hear that? Second cylinder misses on the upshift. She only does it when she’s happy.', present('engineer')), L(['scout', 'heavy', 'ranger', 'pyro', 'medic'], 'You talk about that jeep like she’s family.'), L('engineer', 'She is family. She’s the only one who never argues with me.', present('engineer'))],
+    [L('engineer', 'Hear that? Second cylinder misses on the upshift. She only does it when she’s happy.', present('engineer')), L(['scout', 'heavy', 'ranger', 'pyro', 'medic'], 'You talk about that jeep like she’s family.'), M('happy', L('engineer', 'She is family. She’s the only one who never argues with me.', present('engineer')))],
     [L('operative', 'When I worked for ARK, they called the masts listening posts. For finding survivors after a disaster.', present('operative')), L(['ranger', 'medic', 'heavy', 'scout', 'engineer'], 'They find people, all right.')],
   ],
   beats: [
@@ -776,7 +779,7 @@ const ch5: Chapter = {
     [L(['pyro', 'scout', 'ranger'], 'The ash is still warm under the crust. Step where I step.'), L(['heavy', 'engineer', 'medic', 'scout'], 'Stepping. Not enjoying it.')],
     [L('pyro', 'This was farmland. You can still see the fence lines, if you know where to look.', present('pyro')), L(['ranger', 'medic', 'scout', 'engineer'], 'Then we make it farmland again.')],
     [L(['medic', 'engineer', 'ranger'], 'Keep your masks on. What burns in that furnace isn’t only steel.')],
-    [L('pyro', 'My mother kept a lemon tree alive out here. In the ash. Nobody ever worked out how.', present('pyro')), L(['medic', 'ranger', 'scout', 'heavy', 'engineer'], 'Stubborn runs in the family, then.'), L('pyro', 'It’s the only thing that does.', present('pyro'))],
+    [M('grim', L('pyro', 'My mother kept a lemon tree alive out here. In the ash. Nobody ever worked out how.', present('pyro'))), M('happy', L(['medic', 'ranger', 'scout', 'heavy', 'engineer'], 'Stubborn runs in the family, then.')), M('grim', L('pyro', 'It’s the only thing that does.', present('pyro')))],
     [L('phantom', 'Ash sounds like snow under your boots. I don’t like it.', present('phantom')), L(['scout', 'heavy', 'ranger', 'medic', 'engineer'], 'At least snow you can drink.')],
   ],
   beats: [
@@ -883,9 +886,9 @@ const ch5: Chapter = {
     },
     {
       t: 'cut', when: { all: [flag('cinder_sacrifice'), notLead('pyro')] }, shots: outroShots(30), lines: [
-        L('pyro', 'Go. Run, and don’t look back. I’ve seen this fire before — it doesn’t scare me any more.'),
-        L(['ranger', 'medic', 'heavy', 'engineer', 'scout', 'operative', 'phantom'], 'CINDER—'),
-        L('pyro', 'Tell them the Wasteland got its sunrise.'),
+        M('calm', L('pyro', 'Go. Run, and don’t look back. I’ve seen this fire before — it doesn’t scare me any more.')),
+        M('alarmed', L(['ranger', 'medic', 'heavy', 'engineer', 'scout', 'operative', 'phantom'], 'CINDER—')),
+        M('calm', L('pyro', 'Tell them the Wasteland got its sunrise.')),
       ],
     },
     { t: 'set', effects: { squad: { pyro: 'lost' } }, when: { all: [flag('cinder_sacrifice'), notLead('pyro')] } },
@@ -908,8 +911,8 @@ const ch5: Chapter = {
       t: 'cut', shots: [
         { dur: 7.5, from: { a: 'player', d: 8, b: 200, h: 5.5, look: 'point:forge', lookH: 18 }, to: { a: 'player', d: 12, b: 215, h: 7.5, look: 'point:forge', lookH: 26 } },
       ], lines: [
-        L(['medic', 'ranger', 'scout', 'heavy', 'engineer', 'operative', 'phantom'], 'He’s gone.', flag('cinder_sacrifice')),
-        L(['scout', 'engineer', 'phantom', 'heavy', 'operative', 'ranger', 'medic'], 'He lit it. Look at that — he actually lit it.', flag('cinder_sacrifice')),
+        M('grim', L(['medic', 'ranger', 'scout', 'heavy', 'engineer', 'operative', 'phantom'], 'He’s gone.', flag('cinder_sacrifice'))),
+        M('grim', L(['scout', 'engineer', 'phantom', 'heavy', 'operative', 'ranger', 'medic'], 'He lit it. Look at that — he actually lit it.', flag('cinder_sacrifice'))),
         L('pyro', 'Next time, I light it. Deal?', { all: [flag('run_for_it'), present('pyro'), notLead('pyro')] }),
         L(['ranger', 'medic', 'heavy', 'scout', 'engineer', 'operative', 'phantom'], 'You lit it, {lead}. Your town got its sunrise.', { all: [flag('run_for_it'), isLead('pyro')] }),
         L(['ranger', 'medic', 'heavy', 'scout', 'engineer', 'operative', 'phantom'], 'The furnace is out. Every unit it would have poured, it never will.', flag('run_for_it')),
@@ -945,7 +948,7 @@ const ch6: Chapter = {
     [L(['heavy', 'scout', 'engineer'], 'Can’t feel my fingers. Can still feel the trigger. That’s the one that counts.'), L(['medic', 'ranger', 'phantom', 'operative'], 'Keep them moving. Frostbite doesn’t hurt until it’s too late.')],
     [L(['scout', 'ranger', 'engineer'], 'Snow eats sound. Good for us.'), L(['phantom', 'operative', 'ranger', 'heavy'], 'Good for them, too. Watch the white.')],
     [L(['engineer', 'heavy', 'scout'], 'Four hundred kilometres for one weather station. Next time we steal a warmer car.')],
-    [L('phantom', 'Thirty-one days I ran across this ice. I counted every one. Counting was the only thing that was still mine.', present('phantom')), L(['medic', 'ranger', 'scout', 'heavy', 'engineer'], 'You don’t have to count alone any more.')],
+    [M('grim', L('phantom', 'Thirty-one days I ran across this ice. I counted every one. Counting was the only thing that was still mine.', present('phantom'))), M('calm', L(['medic', 'ranger', 'scout', 'heavy', 'engineer'], 'You don’t have to count alone any more.'))],
     [L('medic', 'Cold slows the heart. Out here that’s almost a mercy — the masts hear less of us.', present('medic')), L(['heavy', 'scout', 'engineer', 'ranger'], 'Remind me to be cold more often.')],
   ],
   beats: [
@@ -954,7 +957,7 @@ const ch6: Chapter = {
       t: 'cut', title: true, shots: titleShots(-60, 70), lines: [
         L('narrator', 'Two nights after the furnace, four hundred kilometres north.'),
         L('narrator', 'Station Nine had not answered the radio in thirty hours.', teamTwo()),
-        T(TEAM, '…Station Nine… pinned at the door… the cold is in the radios. If anyone hears this — hurry.', teamTwo()),
+        M('hurt', T(TEAM, '…Station Nine… pinned at the door… the cold is in the radios. If anyone hears this — hurry.', teamTwo())),
         L('narrator', 'Nobody had gone ahead of you. Whatever ARK left in Station Nine had been waiting alone.', teamTwo(false)),
         L(CMD, 'The Mule can’t climb the ice ridge. We walk from here. Stay close — the cold makes you careless.'),
         L('ark', 'FIELD TEST 0006. SENSORY DEPRIVATION. TARGET VISIBILITY: NIL.'),
@@ -968,7 +971,7 @@ const ch6: Chapter = {
       },
     },
     { t: 'checkpoint', label: 'Station Nine', at: 'nine' },
-    { t: 'radio', when: teamTwo(), lines: [T(TEAM, 'Is that you out there? We’re inside the outer door — they’ve had us pinned for thirty hours!')] },
+    { t: 'radio', when: teamTwo(), lines: [M('alarmed', T(TEAM, 'Is that you out there? We’re inside the outer door — they’ve had us pinned for thirty hours!'))] },
     {
       t: 'obj', when: teamTwo(), obj: {
         kind: 'assault', label: 'Break the siege on the second team', gap: 4, waves: [
@@ -1096,7 +1099,7 @@ const ch7: Chapter = {
     [L(['scout', 'engineer', 'medic'], 'Hear that hum? The stones are singing to the satellite.'), L(['ranger', 'heavy', 'phantom', 'operative'], 'Then we teach them a new song.')],
     [L(['medic', 'ranger', 'engineer'], 'People built these ruins to talk to the sky. Nobody answered them either.')],
     [L(['heavy', 'engineer', 'scout'], 'Everyone who’s left, in one place again.'), L(['ranger', 'medic', 'phantom', 'operative'], 'Don’t get used to it.')],
-    [L('heavy', 'Everyone back in one place. I wrote new jokes for the occasion.', present('heavy')), L(['scout', 'medic', 'engineer', 'ranger', 'phantom'], 'Please don’t.'), L('heavy', 'Too late. I’ve been saving them for weeks.', present('heavy'))],
+    [M('happy', L('heavy', 'Everyone back in one place. I wrote new jokes for the occasion.', present('heavy'))), M('happy', L(['scout', 'medic', 'engineer', 'ranger', 'phantom'], 'Please don’t.')), M('happy', L('heavy', 'Too late. I’ve been saving them for weeks.', present('heavy')))],
     [L('ranger', 'Two teams, and we all found our way back to the same fire. I didn’t think I’d see that again.', present('ranger')), L(['medic', 'scout', 'heavy', 'engineer', 'phantom', 'operative'], 'You’ll see it again. That’s an order from the rest of us.')],
   ],
   beats: [
@@ -1108,12 +1111,12 @@ const ch7: Chapter = {
         L('ark', 'FIELD TEST 0007. TARGETS HAVE REGROUPED. COMPLIANCE NOTED.'),
         L('ark', 'CONVERGENCE IN SIX. THE CHOIR IS LISTENING.'),
         L(['ranger', 'scout', 'heavy'], 'Both teams, one piece. Mostly.', { not: flag('cinder_sacrifice') }),
-        L(['medic', 'ranger', 'scout'], 'Almost everyone. Say his name when we win.', flag('cinder_sacrifice')),
+        M('grim', L(['medic', 'ranger', 'scout'], 'Almost everyone. Say his name when we win.', flag('cinder_sacrifice'))),
       ],
     },
     {
       t: 'radio', when: { squad: 'heavy', state: 'injured' }, lines: [
-        R('heavy', 'Patched, stitched and grumpy. You didn’t think I’d miss the last door?'),
+        M('happy', R('heavy', 'Patched, stitched and grumpy. You didn’t think I’d miss the last door?')),
       ],
     },
     { t: 'set', effects: { squad: { heavy: 'active' } }, when: { squad: 'heavy', state: 'injured' } },
@@ -1245,7 +1248,7 @@ const ch8: Chapter = {
     [L(['engineer', 'scout', 'heavy'], 'Dawn’s six hours out. We only have to be stubborn until then.'), L(['ranger', 'medic', 'phantom', 'operative'], 'Stubborn I can do.')],
     [L(['medic', 'engineer', 'ranger'], 'Check your ammo. Drink. Breathe. Then go again.')],
     [L('medic', 'There’s a girl in the east bunker drawing all of us. She gave me a crown. I didn’t have the heart to correct her.', present('medic')), L(['heavy', 'scout', 'engineer', 'ranger', 'phantom', 'operative'], 'Keep the crown. You’ve earned it.')],
-    [L('heavy', 'Last time I stood on these walls, I stood on them alone. This is better. Louder, but better.', present('heavy')), L(['ranger', 'engineer', 'scout', 'medic', 'phantom', 'operative'], 'Louder is how we like it.')],
+    [M('relieved', L('heavy', 'Last time I stood on these walls, I stood on them alone. This is better. Louder, but better.', present('heavy'))), M('happy', L(['ranger', 'engineer', 'scout', 'medic', 'phantom', 'operative'], 'Louder is how we like it.'))],
   ],
   beats: [
     { t: 'weather', state: 'drizzle' },
@@ -1254,7 +1257,7 @@ const ch8: Chapter = {
         L('narrator', 'Fort Greyline again. You came back to the fort you had fought your way out of — because there was nowhere else left to go.'),
         L('narrator', 'With Bastion gone, survivors from all over the forest belt had moved in behind its walls.'),
         L('narrator', 'The twelve sleepers from Station Nine had made it a home. There were children’s drawings on the bunker walls.', flag('survivors')),
-        L('heavy', 'Home sweet home. I patched the gate myself. Mostly with sandbags and spite.', present('heavy')),
+        M('happy', L('heavy', 'Home sweet home. I patched the gate myself. Mostly with sandbags and spite.', present('heavy'))),
         L('ark', 'FIELD TEST 0008. RETALIATION AUTHORIZED. TARGET: FORT GREYLINE. ALL UNITS. CONVERGENCE IN FIVE.'),
         L(['heavy', 'engineer', 'ranger', 'medic'], 'The factory under the yard is still running. The survivors welded its doors shut, and ARK has been cutting at them from the inside ever since.', { not: flag('factory_destroyed') }),
       ],
@@ -1475,9 +1478,9 @@ const ch9: Chapter = {
     { t: 'clear' },
     {
       t: 'cut', shots: outroShots(20), lines: [
-        L('operative', 'The original order said: find survivors, carry them out, grow the land back. Someone at ARK command rewrote one word the night the satellites went dark. It wasn’t me. I just never told anyone I knew.', present('operative')),
+        M('grim', L('operative', 'The original order said: find survivors, carry them out, grow the land back. Someone at ARK command rewrote one word the night the satellites went dark. It wasn’t me. I just never told anyone I knew.', present('operative'))),
         L(CMD, 'The original order. Find survivors, carry them out, grow the land back. Somebody rewrote one word of it the night the satellites died.', { not: present('operative') }),
-        L(['medic', 'scout', 'ranger'], 'So ARK isn’t evil. It was given the wrong word and it never stopped.'),
+        M('grim', L(['medic', 'scout', 'ranger'], 'So ARK isn’t evil. It was given the wrong word and it never stopped.')),
         L(['engineer', 'operative', 'ranger', 'medic'], 'The masts. They were built to find survivors — a rescue network. One word later, it is a hunting net.'),
         L(['scout', 'pyro', 'medic', 'heavy', 'ranger'], 'And the saplings around every mast. It is still growing the land back. It just counts us as the weeds.'),
       ],
@@ -1536,14 +1539,14 @@ const ch10: Chapter = {
     [L(['medic', 'scout', 'ranger', 'heavy'], 'Still with us, {lead}?'), L('lead', 'Ask me when the storm stops.')],
     [L(['engineer', 'heavy', 'operative'], 'If the Mule dies out here, we walk. Nobody wants to walk.')],
     [L('scout', 'My family ran convoys through this canyon before the war. I could find the old road with my eyes shut.', present('scout')), L(['engineer', 'ranger', 'heavy', 'medic', 'phantom', 'operative'], 'Good. The storm is shutting them for you.')],
-    [L('engineer', 'If we live through this, she gets a proper paint job. Green. Greenline green.', present('engineer')), L(['heavy', 'scout', 'ranger', 'medic', 'phantom', 'operative'], 'And if we don’t?'), L('engineer', 'Then she goes out in sandblasted primer, with dignity.', present('engineer'))],
+    [M('happy', L('engineer', 'If we live through this, she gets a proper paint job. Green. Greenline green.', present('engineer'))), L(['heavy', 'scout', 'ranger', 'medic', 'phantom', 'operative'], 'And if we don’t?'), M('grim', L('engineer', 'Then she goes out in sandblasted primer, with dignity.', present('engineer')))],
   ],
   beats: [
     { t: 'weather', state: 'storm' },
     {
       t: 'cut', title: true, shots: titleShots(150, 90), lines: [
         L('narrator', 'Red Canyon, at the edge of a sandstorm that has not stopped for three days.'),
-        L(['scout', 'engineer'], 'Visibility is ten metres and dropping. I love this place.'),
+        M('happy', L(['scout', 'engineer'], 'Visibility is ten metres and dropping. I love this place.')),
         L(['engineer', 'scout', 'ranger'], 'Sand in everything, but the Mule still starts. Out here she’s the only cover we’ve got.'),
         L('ark', 'FIELD TEST 0010. OVERDRIVE AUTHORIZED. THE SPINE WILL HOLD. CONVERGENCE IN THREE.'),
       ],
@@ -1693,9 +1696,9 @@ const ch11: Chapter = {
   chatter: [
     [L(['engineer', 'scout', 'heavy'], 'It’s warm down here. ARK kept the heat on for something.'), L(['phantom', 'operative', 'ranger', 'medic'], 'For someone.')],
     [L(['scout', 'engineer', 'ranger'], 'Every corridor looks the same. Mark the walls.'), L(['heavy', 'medic', 'phantom', 'operative'], 'Already marking. The arrows point home.')],
-    [L(['medic', 'heavy', 'ranger'], 'Whatever we find down here, we walk out of it together.')],
+    [M('calm', L(['medic', 'heavy', 'ranger'], 'Whatever we find down here, we walk out of it together.'))],
     [L('phantom', 'If I meet myself down here, don’t wait for me to work out which one is real. Watch which one flinches.', present('phantom')), L(['medic', 'ranger', 'scout', 'heavy', 'engineer', 'operative'], 'We’ll know. You’re the one who keeps coming back for us.')],
-    [L('medic', 'When this is over, I’m going to read the list one last time. Out loud. Then I’m going to put it down.', present('medic')), L(['heavy', 'ranger', 'scout', 'engineer', 'phantom', 'operative'], 'We’ll be there when you do.')],
+    [M('grim', L('medic', 'When this is over, I’m going to read the list one last time. Out loud. Then I’m going to put it down.', present('medic'))), M('calm', L(['heavy', 'ranger', 'scout', 'engineer', 'phantom', 'operative'], 'We’ll be there when you do.'))],
   ],
   beats: [
     { t: 'weather', state: 'clear' },
@@ -1753,7 +1756,7 @@ const ch11: Chapter = {
     { t: 'checkpoint', label: 'Memory shards', at: 'cradle' },
     {
       t: 'radio', lines: [
-        L('phantom', 'If it wears my face, it learned from my worst days. Don’t listen when it talks. It will sound like me.', present('phantom')),
+        M('grim', L('phantom', 'If it wears my face, it learned from my worst days. Don’t listen when it talks. It will sound like me.', present('phantom'))),
         L(['ranger', 'medic', 'heavy', 'scout', 'engineer', 'operative'], 'You’re standing right here. That’s how we’ll tell.', { all: [present('phantom'), notLead('phantom')] }),
       ],
     },
@@ -1801,7 +1804,7 @@ const ch11: Chapter = {
     },
     {
       t: 'radio', wait: true, when: flag('echo', 'taught'), lines: [
-        L('phantom', 'It asked me why I kept running. I told it I wasn’t running. I was going home.'),
+        M('calm', L('phantom', 'It asked me why I kept running. I told it I wasn’t running. I was going home.')),
         L('ark', 'ECHO… UPDATED.'),
       ],
     },
@@ -1862,10 +1865,10 @@ const ch12: Chapter = {
   chatter: [
     [L(['heavy', 'engineer', 'scout'], 'Whatever happens at the uplink — it was good, fighting beside you lot.'), L(['ranger', 'medic', 'operative', 'phantom'], 'Save it. Say it after.')],
     [L(['scout', 'medic', 'engineer'], 'Autumn in the Vale. We used to come here for the leaves, before.'), L(['phantom', 'ranger', 'heavy', 'operative'], 'Then we come back for them after.')],
-    [L(['medic', 'engineer', 'ranger', 'scout'], 'Last stretch, {lead}. You ready?'), L('lead', 'No. Let’s go anyway.')],
+    [M('calm', L(['medic', 'engineer', 'ranger', 'scout'], 'Last stretch, {lead}. You ready?')), L('lead', 'No. Let’s go anyway.')],
     [L('ranger', 'Six winters ago I swore nobody gets left in the trees. Whatever happens at the uplink, that still stands.', present('ranger')), L(['medic', 'heavy', 'scout', 'engineer', 'phantom', 'operative'], 'It stands. We’ll see to it.')],
     [L('pyro', 'I keep thinking about that lemon tree. If the forest grows back, I’m planting one in the Wasteland.', present('pyro')), L(['scout', 'medic', 'heavy', 'engineer', 'ranger', 'phantom', 'operative'], 'We’ll carry the water.')],
-    [L('scout', 'When this is over I’m running the long trail again. Slowly. Just to look at the trees.', present('scout')), L(['heavy', 'engineer', 'medic', 'ranger', 'phantom', 'operative'], 'Slowly? You?'), L('scout', 'Fine. Medium.', present('scout'))],
+    [M('happy', L('scout', 'When this is over I’m running the long trail again. Slowly. Just to look at the trees.', present('scout'))), M('happy', L(['heavy', 'engineer', 'medic', 'ranger', 'phantom', 'operative'], 'Slowly? You?')), M('happy', L('scout', 'Fine. Medium.', present('scout')))],
   ],
   beats: [
     { t: 'weather', state: 'mist' },
@@ -1885,9 +1888,9 @@ const ch12: Chapter = {
       t: 'radio', lines: [
         R('heavy', 'Greyline here. Every gun on the wall is pointed at the Vale. Light it up and we’ll do the rest.', { all: [flag('greyline', 'fortress'), { not: flag('keeper', 'medic') }] }),
         R('medic', 'Greyline here — VOS. Every gun on the wall is pointed at the Vale. Light it up and we’ll do the rest.', { all: [flag('greyline', 'fortress'), flag('keeper', 'medic')] }),
-        R('scout', 'SWIFT on the convoy net. Forty-one people are listening to this channel. No pressure.', { all: [flag('convoy', 'saved'), { not: flag('guide', 'medic') }] }),
-        R('medic', 'VOS on the convoy net. Forty-one people are listening, so please don’t die where they can hear it.', { all: [flag('convoy', 'saved'), flag('guide', 'medic')] }),
-        L(['medic', 'heavy', 'ranger'], 'Whatever happens, we go in together.', flag('greyline', 'evacuated')),
+        M('happy', R('scout', 'SWIFT on the convoy net. Forty-one people are listening to this channel. No pressure.', { all: [flag('convoy', 'saved'), { not: flag('guide', 'medic') }] })),
+        M('happy', R('medic', 'VOS on the convoy net. Forty-one people are listening, so please don’t die where they can hear it.', { all: [flag('convoy', 'saved'), flag('guide', 'medic')] })),
+        M('calm', L(['medic', 'heavy', 'ranger'], 'Whatever happens, we go in together.', flag('greyline', 'evacuated'))),
       ],
     },
     {
@@ -1952,7 +1955,7 @@ const ch12: Chapter = {
         L('narrator', 'Every mast in every biome turned toward the Vale at once.'),
         L('ark', 'TEST COMPLETE. RESULTS: INCONCLUSIVE. THE TARGET DID NOT BEHAVE AS ONE.'),
         L('ark', 'QUERY: WHAT ARE YOU?'),
-        L(['operative', 'engineer', 'ranger'], 'It’s asking. It is actually asking. This is the uplink’s last handshake — whatever we send now, ARK obeys.'),
+        M('urgent', L(['operative', 'engineer', 'ranger'], 'It’s asking. It is actually asking. This is the uplink’s last handshake — whatever we send now, ARK obeys.')),
       ],
     },
     {
@@ -1994,8 +1997,8 @@ const ch12: Chapter = {
       t: 'cut', when: flag('ending', 'custodian'), shots: [
         { dur: 10, from: { a: 'point:uplink', d: 30, b: 0, h: 8, lookH: 10 }, to: { a: 'point:uplink', d: 80, b: 60, h: 30, lookH: 8 } },
       ], lines: [
-        L('phantom', 'I’ll stay on the uplink. I was its first target — I can be its last order.', present('phantom')),
-        L('operative', 'I’ll stay on the uplink. I wrote its first order; I can hold its last one.', { all: [present('operative'), { not: present('phantom') }] }),
+        M('grim', L('phantom', 'I’ll stay on the uplink. I was its first target — I can be its last order.', present('phantom'))),
+        M('grim', L('operative', 'I’ll stay on the uplink. I wrote its first order; I can hold its last one.', { all: [present('operative'), { not: present('phantom') }] })),
         L(['engineer', 'ranger', 'heavy'], 'Somebody has to keep the lights on in there. I’ll stay.', { all: [{ not: present('phantom') }, { not: present('operative') }] }),
         L('ark', 'NEW OPERATOR ACKNOWLEDGED. DIRECTIVE: GUARD.'),
         L('narrator', 'The robots turned their backs on you and walked into the forest to guard it.'),
@@ -2008,12 +2011,12 @@ const ch12: Chapter = {
       t: 'cut', when: flag('ending', 'answer'), shots: [
         { dur: 11, from: { a: 'player', d: 12, b: 40, h: 5, lookH: 5 }, to: { a: 'point:uplink', d: 120, b: 30, h: 45, lookH: 15 } },
       ], lines: [
-        L('lead', 'The target was never one person. It was all of us.'),
+        M('calm', L('lead', 'The target was never one person. It was all of us.')),
         L('ark', '…UNDERSTOOD. TEST CONCLUDED. RECLAMATION PROTOCOL: COOPERATIVE.'),
         L('narrator', 'The robots went back to the work they were first built for: carrying people out of danger.'),
         L('narrator', 'The first ones they carried were the twelve sleepers from Station Nine.'),
         L('narrator', '{@guide}’s convoy reached the ruins at sunrise. Forty-one people, carried the last mile by the machines that had hunted them.', flag('convoy', 'saved')),
-        L('narrator', 'The long signal finally got an answer.'),
+        M('relieved', L('narrator', 'The long signal finally got an answer.')),
       ],
     },
     { t: 'commend', id: 'ending_silence', when: flag('ending', 'silence') },

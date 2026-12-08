@@ -26,9 +26,16 @@
  *            (the avatar strips and seats the mag), recoil kick, no shooting
  *            through the player. Accuracy, reaction, lead and target sense
  *            grow from Chapter 1 rookies to Chapter 12 veterans.
+ *   ROUTES   They path-find (SquadNav): a straight walk when it's clear, an A*
+ *            route round trunks and rocks when it isn't. A watchdog notices a
+ *            Warden making no progress (wedged, or shuffling in a pocket) and
+ *            escalates: replan → squeeze through tighter → give up that spot
+ *            and pick another → slip out (or, out of sight, step clear).
  *   VOICE    Call-outs come from what they actually see: "Tank, left side!",
  *            "Behind us!", kill confirms, "Clear." when it's over — one voice
- *            at a time, never a chorus.
+ *            at a time, never a chorus. Every Warden has their own lines for
+ *            every moment (storyBarks.ts), with the feeling it carries: pain,
+ *            fury, relief, a grin after a big kill.
  *   HEALTH   Robots hunt them with every attack they have (App registers each
  *            Warden as an ally stand-in). Hurt Wardens flinch, bleed (rig
  *            wounds), call it in and fall back; VOS patches people up. At zero
@@ -55,6 +62,9 @@ import type { PlayerData } from '../utils/MultiplayerManager';
 import type { Enemy } from '../types/game';
 import { CAST } from './storyCast';
 import type { StoryJeep, JeepObstacle, SeatName } from './StoryJeep';
+import { SquadNav } from './SquadNav';
+import { ABILITY_BARKS, barkFor, CALL_NAME, contactLines, onYouLines, type BarkEvent } from './storyBarks';
+import type { Mood } from './storyMood';
 
 export interface SquadEvents {
   roster(ids: ClassId[]): void;
@@ -104,7 +114,7 @@ export interface SquadHost {
   /** Push (x, z) out of every live relay field into `out`; true when it moved. */
   safe(x: number, z: number, out: { x: number; z: number }): boolean;
   /** A short call-out on the radio card (dropped when the comms are busy). */
-  bark(who: ClassId, text: string): void;
+  bark(who: ClassId, text: string, mood?: Mood): void;
   sound(name: string, x: number, y: number, z: number, volume: number, rate?: number): void;
   jeep(): StoryJeep | null;
   inJeep(): boolean;
@@ -155,11 +165,6 @@ const ABILITY: Record<ClassId, { cd: number; dur: number; color: number; tag: st
 };
 /** Robots a Bulwark taunts / a grudge lasts (matches App's ALLY_AGGRO_MS). */
 const TAUNT_MS = 4500;
-/** What the squad calls each robot when they spot it (grunts get no name). */
-const CALL_NAME: Record<string, string> = {
-  ranged: 'Sniper', tank: 'Tank', boss: 'Big one', leaper: 'Leaper', howler: 'Howler',
-  bulwark: 'Shield', splitter: 'Splitter', revenant: 'Revenant', fast: 'Runners',
-};
 
 /** What a Warden reaches for when their signature gun isn't unlocked yet. */
 const FALLBACK = ['rifle', 'smg', 'shotgun', 'pistol'];
@@ -174,6 +179,17 @@ const PERSONAL = 7.5;
 /** Squadmates keep this far from each other. */
 const MATE_GAP = 5;
 const WALK = 8, RUN = 17, SPRINT = 28;
+/** A Warden's body radius against props (separate() pushes to radius + this). */
+const BODY = 1.2;
+/** Clearance a planned route keeps (a little more than the body, so the push never fights it). */
+const PLAN_CLEAR = 1.3;
+/** Squeezing through: the tightest gap they'll try once the roomy plan fails. */
+const SQUEEZE_CLEAR = 0.85;
+/** Waypoint reached. */
+const WAYPOINT_R = 1.4;
+const SLIP_S = 0.45;
+/** Where the last-resort slide looks for open ground (units along the way to the goal). */
+const UNSTICK_STEPS = [3.5, 5.5, 8];
 
 // ── Health ───────────────────────────────────────────────────────────────────
 const MATE_HP = 100;
@@ -272,6 +288,31 @@ interface Mate {
   proxy: Enemy;
   slot: number;
   board: Board | null;
+  // Navigation (SquadNav): the planned route, a progress watchdog, recovery.
+  path: Float32Array;
+  pathN: number;
+  pathI: number;
+  pathGX: number; pathGZ: number;
+  pathAge: number;
+  pathSkipT: number;
+  /** Consecutive plans that found no way through. */
+  pathFail: number;
+  /** Watchdog: a 2 s ring of samples (position, distance to the goal, travel wanted). */
+  watchT: number;
+  watchK: number;
+  watchX: Float32Array; watchZ: Float32Array; watchGD: Float32Array; watchW: Float32Array;
+  wantTravel: number;
+  /** Seconds judged stuck (wanting to move, getting nowhere). */
+  stuck: number;
+  /** A short slide out of a pinch (the last resort while the player is watching). */
+  slip: { fx: number; fz: number; tx: number; tz: number; t: number } | null;
+  /** Follow-slot nudge (rad) after the slot proved unreachable; eases back to 0. */
+  slotBias: number;
+  // How the fight is going for them (voice).
+  streak: number;
+  streakT: number;
+  /** A line to say a beat from now (a thank-you after the injector lands). */
+  pend: { ev: BarkEvent; at: number } | null;
 }
 
 interface SelfAnim { kind: 'board' | 'alight'; t: number; fx: number; fy: number; fz: number; fyaw: number; tx: number; tz: number; clank?: boolean }
@@ -287,6 +328,8 @@ const _upv = new THREE.Vector3();
 const _pel = new THREE.Vector3();
 const _UP = new THREE.Vector3(0, 1, 0);
 const _safe = { x: 0, z: 0 };
+const _free = { x: 0, z: 0 };
+const _probe = new Float32Array(48);
 const _steer = { x: 0, z: 0 };
 /** A normal deviate (Box–Muller) — aim error is a bell curve, not a flat box. */
 const gauss = (): number => {
@@ -332,6 +375,16 @@ export class StoryCompanions {
   // Harness readout.
   private shots = 0;
   private hits = 0;
+  private stuckEvents = 0;
+  private unsticks = 0;
+  // Navigation.
+  private readonly nav: SquadNav;
+  /** Spots that proved unreachable (skipped by the spot pickers until `until`). */
+  private readonly bad: { x: number; z: number; until: number }[] = [];
+  /** Plans allowed this frame (spread the work). */
+  private planBudget = 0;
+  /** Squad-wide cooldown for "you're hurt" calls to the player. */
+  private playerHurtT = 0;
 
   constructor(host: SquadHost, lead: ClassId, difficulty: string, opts: SquadOptions) {
     this.host = host;
@@ -347,6 +400,7 @@ export class StoryCompanions {
     this.rangeMult = lerp(0.72, 1.06, s);
     this.turnRate = lerp(3.2, 9, s);
     this.formHd = host.playerHeading();
+    this.nav = new SquadNav(host.obstacles);
     this.ax = host.player.x;
     this.az = host.player.z;
     // The player's own body (hidden in first person).
@@ -433,6 +487,11 @@ export class StoryCompanions {
         scanT: 1 + Math.random() * 2, scanYaw: 0,
         barkT: 0, proxy, slot, board: null,
         abilityCd: 4 + Math.random() * 5, abilityT: 0, abilityFlash: 0, dash: null, charge: null, cloaked: false,
+        path: new Float32Array(48), pathN: 0, pathI: 0, pathGX: 0, pathGZ: 0, pathAge: 0, pathSkipT: 0, pathFail: 0,
+        watchT: 0.5, watchK: 0,
+        watchX: new Float32Array(4).fill(spot.x), watchZ: new Float32Array(4).fill(spot.z),
+        watchGD: new Float32Array(4), watchW: new Float32Array(4), wantTravel: 0,
+        stuck: 0, slip: null, slotBias: 0, streak: 0, streakT: 0, pend: null,
       });
       this.proxyList.push(proxy);
       // Already in the Mule? They climb straight aboard.
@@ -475,7 +534,7 @@ export class StoryCompanions {
     this.host.rpm.setVitals(m.rid, m.hp, MATE_HP);
     this.host.sound('hit', m.x, m.y + 3, m.z, 0.4, 0.75 + Math.random() * 0.15);
     if (m.hp <= 0) { this.knockDown(m); return; }
-    if (m.hp < MATE_HP * 0.5) this.say(m, m.hp < MATE_HP * 0.3 ? ['I’m hit bad — falling back!', 'Need cover — I’m bleeding!'] : ['I’m hit!', 'Taking fire!', 'They’re on me!'], 7);
+    if (m.hp < MATE_HP * 0.5) this.barkEv(m, m.hp < MATE_HP * 0.3 ? 'hurtBad' : 'hurt', 7);
     // Pinned: they want cover, and (with a little experience) they turn on whoever did it.
     m.suppress = 1.6;
     if (this.skill >= 0.15 && m.reloadT <= 0) {
@@ -551,8 +610,17 @@ export class StoryCompanions {
     this.host.rpm.setDowned(m.rid, true);
     this.host.rpm.setVitals(m.rid, 0, MATE_HP);
     this.host.events.downed(m.id);
-    this.host.bark(m.id, pick(['I’m down! I’m down!', 'I can’t get up — I need help!', 'Man down… get to me!']));
-    m.barkT = this.time + 4;
+    m.barkT = 0;
+    this.barkEv(m, 'downed', 4);
+    // The others react — the nearest one says it (anger, fear, resolve — their own way).
+    let near: Mate | null = null;
+    let nd = Infinity;
+    for (const o of this.mates) {
+      if (o === m || o.downed || o.mode === 'seat' || o.mode === 'board' || o.mode === 'alight') continue;
+      const d = Math.hypot(o.x - m.x, o.z - m.z);
+      if (d < nd) { nd = d; near = o; }
+    }
+    if (near) { near.barkT = Math.min(near.barkT, this.time); this.barkEv(near, 'mateDown', 6, m); }
   }
 
   private getUp(m: Mate, byPlayer: boolean): void {
@@ -569,14 +637,24 @@ export class StoryCompanions {
     this.host.rpm.setDowned(m.rid, false);
     this.host.rpm.setVitals(m.rid, m.hp, MATE_HP);
     this.host.events.revived(m.id, byPlayer);
-    this.host.bark(m.id, byPlayer ? pick(['Thanks. I owe you one.', 'Thought I was done for. Thank you.', 'Back on my feet — let’s go.']) : pick(['Back in it.', 'I’m up. I’m up.']));
-    m.barkT = this.time + 5;
+    m.barkT = 0;
+    this.barkEv(m, byPlayer ? 'revivedByPlayer' : 'revivedByMate', 5);
   }
 
-  private say(m: Mate, lines: string[], cooldown: number): void {
+  /** A Warden's own line for a moment (storyBarks), with the feeling it carries. */
+  private barkEv(m: Mate, ev: BarkEvent, cooldown: number, about?: Mate): boolean {
+    if (this.time < m.barkT) return false;
+    m.barkT = this.time + cooldown + Math.random() * cooldown * 0.5;
+    const b = barkFor(ev, m.id);
+    this.host.bark(m.id, about ? b.text.replace(/\{mate\}/g, CAST[about.id].callsign) : b.text, b.mood);
+    return true;
+  }
+
+  /** A one-off line (signature powers) with a mood. */
+  private say(m: Mate, lines: string[], cooldown: number, mood: Mood = 'urgent'): void {
     if (this.time < m.barkT) return;
     m.barkT = this.time + cooldown + Math.random() * cooldown * 0.5;
-    this.host.bark(m.id, pick(lines));
+    this.host.bark(m.id, pick(lines), mood);
   }
 
   // ── The Mule ───────────────────────────────────────────────────────────────
@@ -655,12 +733,20 @@ export class StoryCompanions {
 
     this.updateSelf(dt, jeep);
     if (this.boarding) this.boardT += dt;
+    this.planBudget = 2;
+    if (this.playerHurtT > 0) this.playerHurtT -= dt;
 
     for (let i = 0; i < this.mates.length; i++) {
       const m = this.mates[i];
       if (m.mode === 'board' || m.mode === 'seat' || m.mode === 'alight') { this.updateBoarding(m, i, dt, jeep); continue; }
-      if (m.downed) { this.updateDowned(m, dt, live); continue; }
+      if (m.downed) { m.pend = null; this.updateDowned(m, dt, live); continue; }
       m.sinceHurt += dt;
+      if (m.pend && live && this.time >= m.pend.at) {
+        const ev = m.pend.ev;
+        m.pend = null;
+        m.barkT = Math.min(m.barkT, this.time);
+        this.barkEv(m, ev, 12);
+      }
       if (live) { this.think(m, i, dt); this.abilities(m, dt); }
       this.move(m, i, dt, live);
     }
@@ -699,11 +785,20 @@ export class StoryCompanions {
       if (sp > 3 && sp < 220) this.formHd += shortAngle(Math.atan2(vx, vz) - this.formHd) * Math.min(1, dt * 2.2);
       // How long the player has been standing still (the squad posts up).
       this.stillT = sp < 1.5 ? this.stillT + dt : 0;
+      // The player's pace (smoothed; a teleport or a jeep jump isn't a pace).
+      if (sp < 60) {
+        const k = Math.min(1, dt * 5);
+        this.pvx += (vx - this.pvx) * k;
+        this.pvz += (vz - this.pvz) * k;
+      } else { this.pvx = 0; this.pvz = 0; }
     }
     this.lastPX = px;
     this.lastPZ = pz;
   }
   private stillT = 0;
+  /** Smoothed player velocity (units/s): the squad matches it on the march. */
+  private pvx = 0;
+  private pvz = 0;
 
   // ── Squad voice: call-outs from what they actually see, one voice at a time ──
   private callT = 0;
@@ -715,8 +810,8 @@ export class StoryCompanions {
   private readonly seen = new Set<Enemy>();
   private seenSweepT = 0;
 
-  /** A squad-wide line (the nearest suitable Warden says it). */
-  private callout(lines: string[], gap: number, near?: { x: number; z: number }): boolean {
+  /** A squad-wide line (the nearest suitable Warden says it): fixed lines, or a moment from each Warden's own bank. */
+  private callout(lines: string[] | BarkEvent, gap: number, near?: { x: number; z: number }, mood: Mood = 'urgent'): boolean {
     if (this.time < this.callT) return false;
     let who: Mate | null = null;
     let bd = Infinity;
@@ -728,7 +823,12 @@ export class StoryCompanions {
     if (!who) return false;
     this.callT = this.time + gap + Math.random() * gap * 0.4;
     who.barkT = this.time + 3;
-    this.host.bark(who.id, pick(lines));
+    if (typeof lines === 'string') {
+      const b = barkFor(lines, who.id);
+      this.host.bark(who.id, b.text, b.mood);
+    } else {
+      this.host.bark(who.id, pick(lines), mood);
+    }
     return true;
   }
 
@@ -765,21 +865,24 @@ export class StoryCompanions {
         const where = this.bearingWord(p.x, p.z);
         const kind = CALL_NAME[e.type as string] ?? '';
         const big = e.type === 'tank' || e.type === 'boss' || e.isMiniBoss === true;
+        // A Howler shields everything round it: the squad calls to kill it first.
+        if (e.type === 'howler' && this.callout('focusHowler', 4, p)) continue;
+        // Something huge: fear or appetite, in each Warden's own words.
+        if ((e.type === 'boss' || e.isMiniBoss === true) && this.callout('bigSighted', 4, p)) continue;
         if (!kind && !big && Math.random() < 0.45) continue; // not every grunt gets a call
-        const lines = where === 'behind'
-          ? [kind ? `${kind} — behind us!` : 'Behind us!', kind ? `${kind}, six o’clock!` : 'Contact, six o’clock!']
-          : where === 'front'
-            ? [kind ? `${kind}, dead ahead!` : 'Contact front!', kind ? `${kind} up front!` : 'Robots ahead!']
-            : [kind ? `${kind}, ${where} side!` : `Contact ${where}!`, kind ? `${kind} on the ${where}!` : `Movement on the ${where}!`];
-        this.callout(lines, big || kind ? 3.5 : 5, p);
+        this.callout(contactLines(kind, where), big || kind ? 3.5 : 5, p, where === 'behind' || big ? 'alarmed' : 'urgent');
+      }
+      // The player is in a bad way: someone says so (their own way — worry, orders, a plea).
+      if (this.playerHurtT <= 0 && this.host.ability.playerHealth() < 0.3) {
+        this.callT = Math.min(this.callT, this.time);
+        if (this.callout('playerHurt', 4)) this.playerHurtT = 30;
       }
       // A robot on top of the player: whoever is free shouts it.
       for (const e of threats) {
         const p = e.mesh.position;
         if ((p.x - this.host.player.x) ** 2 + (p.z - this.host.player.z) ** 2 > 6.5 * 6.5) continue;
         const where = this.bearingWord(p.x, p.z);
-        if (where === 'behind') this.callout(['Behind you, {lead}!', 'On your six!', 'Turn around — it’s on you!'], 6, p);
-        else this.callout(['It’s right on you, {lead}!', 'Close one — on you!'], 7, p);
+        this.callout(onYouLines(where), where === 'behind' ? 6 : 7, p, 'alarmed');
         break;
       }
     } else if (this.hadThreats) {
@@ -792,22 +895,39 @@ export class StoryCompanions {
         if (this.shots - this.fightShots >= 4 && this.time - this.lastClear > 25) {
           this.lastClear = this.time;
           this.callT = Math.min(this.callT, this.time);
-          this.callout(['Clear.', 'Area clear.', 'That’s the last of them.', 'Clear — for now.', 'Nothing moving. Clear.'], 4);
+          this.callout('clear', 4);
         }
       }
     }
   }
 
   /** App: one of this Warden's rounds struck a robot (and maybe killed it). */
-  noteHit(shooter: string, killed: boolean): void {
+  noteHit(shooter: string, killed: boolean, target?: Enemy): void {
     this.hits++;
     if (!killed) return;
     const m = this.mates.find((x) => x.id === shooter);
-    if (!m || this.liveThreats().length === 0) return; // the last kill gets "Clear." instead
+    if (!m) return;
+    // A run of kills inside a few seconds is a streak.
+    m.streak = this.time - m.streakT < 6 ? m.streak + 1 : 1;
+    m.streakT = this.time;
+    const big = !!target && (target.type === 'tank' || target.type === 'boss' || target.type === 'revenant' || target.isMiniBoss === true);
+    if (big) {
+      // Felling a giant always gets said — over anything but the script.
+      m.barkT = Math.min(m.barkT, this.time);
+      this.callT = this.time + 3;
+      this.barkEv(m, 'bigKill', 5);
+      return;
+    }
+    if (this.liveThreats().length === 0) return; // the last kill gets "Clear." instead
+    if (m.streak === 3 && this.time >= this.callT) {
+      m.barkT = Math.min(m.barkT, this.time);
+      this.callT = this.time + 3;
+      this.barkEv(m, 'killStreak', 5);
+      return;
+    }
     if (Math.random() < 0.4 && this.time >= m.barkT && this.time >= this.callT) {
       this.callT = this.time + 3;
-      m.barkT = this.time + 4;
-      this.host.bark(m.id, pick(['Got one.', 'Scratch one!', 'Target down.', 'That’s one less.', 'Down it goes.', 'Dropped it.']));
+      this.barkEv(m, 'kill', 4);
     }
   }
 
@@ -1130,8 +1250,14 @@ export class StoryCompanions {
       nCover++;
     }
     const pref = Math.min(w.pref, w.range * this.rangeMult * 0.85);
-    // Being shot at: cover is worth far more, and a longer dash to reach it.
-    const pinned = m.suppress > 0;
+    // Being shot at — or dry and changing mags in the open — cover is worth
+    // far more, and a longer dash to reach it.
+    const pinned = m.suppress > 0 || (m.reloadT > 0 && !m.spot?.cover);
+    // A Bulwark's shield covers its front: veterans work round to its side.
+    const shield = t && t.type === 'bulwark' ? t : null;
+    const sfx = shield ? Math.sin(shield.mesh.rotation.y) : 0, sfz = shield ? Math.cos(shield.mesh.rotation.y) : 0;
+    // The player is badly hurt: the squad closes in round them.
+    const guard = h.ability.playerHealth() < 0.35;
     // No shot for a while: a spot with a line beats staying put.
     const blind = m.noLosT > 1.2;
     let best = cands[0];
@@ -1143,7 +1269,16 @@ export class StoryCompanions {
       if (dPlayer < PERSONAL + 1.5) continue;
       // Never inside a relay field.
       if (this.host.safe(c.x, c.z, _safe)) continue;
+      // Somewhere a body fits, and not a spot that already proved unreachable.
+      if (c !== cands[0] && (this.isBad(c.x, c.z) || !this.nav.free(c.x, c.z, BODY))) continue;
       let s = 0;
+      if (shield) {
+        const ex = c.x - shield.mesh.position.x, ez = c.z - shield.mesh.position.z;
+        const el = Math.hypot(ex, ez) || 1;
+        const front = (ex * sfx + ez * sfz) / el; // 1 = dead ahead of the shield
+        s += front < 0.35 ? (0.35 - front) * 18 * (0.4 + this.skill) : -(front - 0.35) * 14;
+      }
+      if (guard && dPlayer > 14) s -= (dPlayer - 14) * 1.6;
       // Spread from squadmates (their chosen spots, or where they stand).
       for (const o of this.mates) {
         if (o === m || o.downed) continue;
@@ -1176,7 +1311,9 @@ export class StoryCompanions {
     }
     if (blind && Math.hypot(best.x - m.x, best.z - m.z) > 4) {
       m.noLosT = 0;
-      this.say(m, ['No shot from here — moving.', 'Can’t see it. Repositioning.', 'Shifting for a line.'], 12);
+      this.barkEv(m, 'noShot', 12);
+    } else if (shield && this.skill > 0.3 && Math.hypot(best.x - m.x, best.z - m.z) > 5) {
+      this.barkEv(m, 'flank', 18);
     }
     return { x: best.x, z: best.z, cover: best.cover };
   }
@@ -1206,10 +1343,14 @@ export class StoryCompanions {
       const dp = Math.hypot(cx - px, cz - pz);
       if (dp < PERSONAL + 1.5 || dp > 17) continue;
       if (h.safe(cx, cz, _safe)) continue;
+      if (this.isBad(cx, cz) || !this.nav.free(cx, cz, BODY)) continue;
       const score = Math.hypot(cx - ix, cz - iz);
       if (score < bd) { bd = score; best = { x: cx, z: cz, cover: true }; }
     }
     if (!best.cover && h.safe(best.x, best.z, _safe)) { best.x = _safe.x; best.z = _safe.z; }
+    if (!best.cover && (!this.nav.free(best.x, best.z, BODY) || this.isBad(best.x, best.z)) && this.nav.nearestFree(best.x + 1.7, best.z, BODY, _free, 8)) {
+      best.x = _free.x; best.z = _free.z;
+    }
     return best;
   }
 
@@ -1237,12 +1378,14 @@ export class StoryCompanions {
     if (m.dash) { this.dashStep(m, dt); m.vx = 0; m.vz = 0; return; }
     let tx: number, tz: number;
     let speed: number;
+    /** The pace of the thing they're keeping up with (the player, on the march). */
+    let pace = 0;
     // Posted up round a stopped player (see think / postSpot).
     const posted = m.mode === 'follow' && live && !!m.spot && this.stillT > 2.5;
     if ((m.mode === 'follow' || !live) && !posted) {
       const [bDeg, dist] = SLOTS[m.slot];
       // The formation breathes: each Warden drifts a little inside their slot.
-      const a = this.formHd - (bDeg * Math.PI) / 180 + Math.sin(this.time * 0.13 + m.seed) * 0.21;
+      const a = this.formHd - (bDeg * Math.PI) / 180 + Math.sin(this.time * 0.13 + m.seed) * 0.21 + m.slotBias;
       const dd = dist + Math.sin(this.time * 0.09 + m.seed * 1.7) * 1.6;
       tx = px + Math.sin(a) * dd;
       tz = pz + Math.cos(a) * dd;
@@ -1265,7 +1408,14 @@ export class StoryCompanions {
         tz = pz + Math.cos(wa) * ringR;
       }
       const d = Math.hypot(tx - m.x, tz - m.z);
-      speed = d > 30 ? SPRINT : d > 7 ? RUN : WALK;
+      // March at the player's pace, and close any gap on top of it — a walking
+      // Warden (18 u/s) used to out-pace a jogging squad (17) until they were
+      // 30 back. The slot moves with the player, so it's never "arrived at".
+      pace = Math.hypot(this.pvx, this.pvz);
+      // Well behind (a sprinting Warden is as fast as their own sprint): flat out —
+      // they're behind the player, out of the shot, and the detours round trunks add up.
+      const cap = d > 26 ? SPRINT * 1.25 : SPRINT;
+      speed = Math.min(cap, Math.max(d > 7 ? RUN * 0.7 : WALK, pace * 1.08 + Math.max(0, d - 3) * 1.15));
     } else if (posted) {
       tx = m.spot!.x; tz = m.spot!.z;
       speed = Math.hypot(tx - m.x, tz - m.z) > 12 ? RUN : WALK;
@@ -1314,7 +1464,7 @@ export class StoryCompanions {
         tx = m.x + fz * side * 5;
         tz = m.z - fx * side * 5;
         speed = Math.max(speed, RUN);
-        if (this.liveThreats().length > 0) this.say(m, ['Out of your line!', 'Moving — you’re clear.', 'Clear your shot!'], 16);
+        if (this.liveThreats().length > 0) this.barkEv(m, 'outOfLine', 16);
       }
     }
     // Keep inside the zone that follows the player.
@@ -1323,30 +1473,75 @@ export class StoryCompanions {
     if (m.mode !== 'revive' && zd > ZONE_R + 4) { tx = px + (zx / zd) * (ZONE_R + 4); tz = pz + (zz / zd) * (ZONE_R + 4); }
     // Never walk into a relay field.
     if (h.safe(tx, tz, _safe)) { tx = _safe.x; tz = _safe.z; }
+    // The goal has to be somewhere a body fits (a slot, a strafe step or a
+    // back-off point inside a trunk is a spot they'd circle forever).
+    if (speed > 0 && !this.nav.free(tx, tz, BODY) && this.nav.nearestFree(tx, tz, BODY, _free, 8)) { tx = _free.x; tz = _free.z; }
+    if (m.slotBias !== 0) m.slotBias *= Math.exp(-dt / 14);
+    // Slipping out of a pinch (the watchdog's last resort): a short slide.
+    if (m.slip) {
+      const sl = m.slip;
+      sl.t += dt;
+      const u = smooth(clamp01(sl.t / SLIP_S));
+      m.x = lerp(sl.fx, sl.tx, u);
+      m.z = lerp(sl.fz, sl.tz, u);
+      m.vx = 0; m.vz = 0;
+      m.yaw += shortAngle(Math.atan2(sl.tx - sl.fx, sl.tz - sl.fz) - m.yaw) * Math.min(1, dt * 10);
+      if (sl.t >= SLIP_S) { m.slip = null; m.pathN = 0; }
+      m.y = h.groundY(m.x, m.z);
+      return;
+    }
     const dx = tx - m.x, dz = tz - m.z;
     const d = Math.hypot(dx, dz);
-    const goal = d > 1.2;
+    const goal = d > 1.2 && speed > 0;
     let wvx = 0, wvz = 0;
+    let want = 0;
     if (goal) {
       // Reloading slows them to a walk; a stim does the opposite.
-      if (m.reloadT > 0 && m.mode !== 'fallback') speed = Math.min(speed, WALK);
+      // (On the march they reload on the move, keeping the player's pace.)
+      if (m.reloadT > 0 && m.mode !== 'fallback') speed = Math.min(speed, Math.max(WALK, pace * 0.95));
       if (m.id === 'scout' && m.abilityT > 0) speed *= 1.75;
       // Arrive: ease off over the last few units instead of slamming to a stop.
-      const want = Math.min(speed, Math.max(WALK * 0.45, (d - 0.6) * 2.4));
-      wvx = (dx / d) * want;
-      wvz = (dz / d) * want;
-      // Look ahead: bend round a trunk or rock in the way.
-      if (this.avoid(m, wvx, wvz, want)) { wvx = _steer.x; wvz = _steer.z; }
+      // (Relative to a moving slot: its own pace plus the closing speed.)
+      want = Math.min(speed, Math.max(WALK * 0.45, pace + (d - 0.6) * 2.4));
+      // Route: straight when the walk is clear, else along a planned path.
+      let sx = tx, sz = tz;
+      m.pathAge += dt;
+      if (this.nav.lineFree(m.x, m.z, tx, tz, BODY)) {
+        m.pathN = 0;
+      } else {
+        // The goal moves with the player: keep the route fresh (a stale one aims at
+        // where the slot WAS — measured worse than replanning, which is cheap).
+        const drift = Math.hypot(tx - m.pathGX, tz - m.pathGZ);
+        if (m.pathN <= 0 || m.pathI >= m.pathN || drift > 3 || m.pathAge > 2.5) this.replan(m, tx, tz, PLAN_CLEAR);
+        if (m.pathN > 0) {
+          // Reached a corner, or the next one is already in clear view: on to the next leg.
+          while (m.pathI < m.pathN - 1 && Math.hypot(m.path[m.pathI * 2] - m.x, m.path[m.pathI * 2 + 1] - m.z) < WAYPOINT_R) m.pathI++;
+          m.pathSkipT -= dt;
+          if (m.pathI < m.pathN - 1 && m.pathSkipT <= 0) {
+            m.pathSkipT = 0.25;
+            if (this.nav.lineFree(m.x, m.z, m.path[m.pathI * 2 + 2], m.path[m.pathI * 2 + 3], BODY)) m.pathI++;
+          }
+          sx = m.path[m.pathI * 2];
+          sz = m.path[m.pathI * 2 + 1];
+        }
+      }
+      const sdx = sx - m.x, sdz = sz - m.z;
+      const sd = Math.hypot(sdx, sdz) || 1;
+      wvx = (sdx / sd) * want;
+      wvz = (sdz / sd) * want;
+      // Off-plan (clear walk, or no plan possible): bend round a trunk in the way.
+      if (m.pathN <= 0 && this.avoid(m, wvx, wvz, want)) { wvx = _steer.x; wvz = _steer.z; }
     }
     // Accelerate toward the wanted velocity (quicker to stop than to start).
     const brake = !goal || wvx * m.vx + wvz * m.vz < 0;
-    const acc = (brake ? 75 : 46) * dt;
+    const acc = (brake ? 75 : 46 + Math.min(24, pace)) * dt;
     let ax = wvx - m.vx, az = wvz - m.vz;
     const al = Math.hypot(ax, az);
     if (al > acc) { ax *= acc / al; az *= acc / al; }
     m.vx += ax; m.vz += az;
     m.x += m.vx * dt;
     m.z += m.vz * dt;
+    if (live) this.watch(m, dt, goal ? d : 0, want, tx, tz);
     const sp = Math.hypot(m.vx, m.vz);
     const moving = sp > 2.5;
     if (!m.target) {
@@ -1371,6 +1566,127 @@ export class StoryCompanions {
       || m.reloadT > 0 || (m.mode === 'revive' && m.reviveProg > 0));
     if (wantCrouch !== m.crouch) { m.crouch = wantCrouch; h.rpm.setCrouch(m.rid, wantCrouch); }
     m.y = h.groundY(m.x, m.z);
+  }
+
+  // ── Getting unstuck ───────────────────────────────────────────────────────
+  /** Plan a route to (tx, tz) (budgeted per frame); a squeeze when the roomy plan fails. */
+  private replan(m: Mate, tx: number, tz: number, clear: number): void {
+    m.pathGX = tx; m.pathGZ = tz;
+    m.pathAge = 0;
+    if (this.planBudget <= 0) { m.pathAge = 2.2; return; } // try again in a frame or two
+    this.planBudget--;
+    let n = this.nav.plan(m.x, m.z, tx, tz, clear, m.path);
+    if (n === -1 && clear > SQUEEZE_CLEAR) n = this.nav.plan(m.x, m.z, tx, tz, SQUEEZE_CLEAR, m.path);
+    if (n > 0) { m.pathN = n; m.pathI = 0; m.pathFail = 0; m.pathSkipT = 0.25; return; }
+    m.pathN = 0;
+    if (n === -1) {
+      // No way through to there: forget that spot and think again.
+      m.pathFail++;
+      if (m.pathFail >= 2) {
+        this.markBad(tx, tz);
+        m.pathFail = 0;
+        m.decideT = Math.min(m.decideT, 0.05);
+        m.slotBias += (m.seed % 2 < 1 ? 1 : -1) * 0.8;
+      }
+    }
+  }
+
+  /**
+   * The watchdog: every half second, compare the last two seconds of travel
+   * they WANTED with the ground they actually made toward the goal. Wedged
+   * between trunks, or shuffling to and fro in a pocket, both read the same:
+   * lots of wanting, no getting there.
+   */
+  private watch(m: Mate, dt: number, goalD: number, want: number, tx: number, tz: number): void {
+    m.wantTravel += want * dt;
+    m.watchT -= dt;
+    if (m.watchT > 0) return;
+    m.watchT = 0.5;
+    const k = m.watchK = (m.watchK + 1) & 3;
+    const ox = m.watchX[k], oz = m.watchZ[k], ogd = m.watchGD[k], ow = m.watchW[k];
+    m.watchX[k] = m.x; m.watchZ[k] = m.z; m.watchGD[k] = goalD; m.watchW[k] = m.wantTravel;
+    const wanted = m.wantTravel - ow;
+    const net = Math.hypot(m.x - ox, m.z - oz);
+    const closed = ogd - goalD;
+    if (goalD > 2.5 && wanted > 7 && net < wanted * 0.22 && closed < 1.5) this.onStuck(m, tx, tz);
+    else m.stuck = Math.max(0, m.stuck - 0.5);
+  }
+
+  private onStuck(m: Mate, tx: number, tz: number): void {
+    m.stuck += 0.5;
+    if (m.stuck === 0.5) this.stuckEvents++;
+    if (m.stuck <= 0.5) { this.replan(m, tx, tz, PLAN_CLEAR); return; }      // 1: a fresh plan
+    if (m.stuck <= 1.0) { this.replan(m, tx, tz, SQUEEZE_CLEAR); return; }   // 2: squeeze through
+    if (m.stuck <= 2.0) {                                                     // 3: give that spot up
+      this.markBad(tx, tz);
+      m.slotBias += (m.seed % 2 < 1 ? 1 : -1) * 0.9;
+      m.decideT = Math.min(m.decideT, 0.05);
+      m.spot = null;
+      m.pathN = 0;
+      if (m.stuck === 1.5) this.barkEv(m, 'stuck', 25);
+      return;
+    }
+    this.unstick(m, tx, tz);                                                  // 4: get them out
+    m.stuck = 0;
+  }
+
+  /**
+   * Last resort: a short slide to the nearest free ground on the way to the
+   * goal (reads as squeezing past) — or, out of the player's sight, a clean
+   * step to an open spot near them.
+   */
+  private unstick(m: Mate, tx: number, tz: number): void {
+    const h = this.host;
+    this.unsticks++;
+    let dx = tx - m.x, dz = tz - m.z;
+    const d = Math.hypot(dx, dz) || 1;
+    dx /= d; dz /= d;
+    let found = false;
+    for (const step of UNSTICK_STEPS) {
+      if (this.nav.nearestFree(m.x + dx * step, m.z + dz * step, PLAN_CLEAR, _free, 3)
+        && this.nav.plan(_free.x, _free.z, tx, tz, PLAN_CLEAR, _probe) >= 0) { found = true; break; }
+    }
+    const seen = this.visibleToPlayer(m.x, m.z);
+    if (!found || !seen) {
+      // Somewhere open behind the player's track, out of every field.
+      const back = this.formHd + Math.PI + (Math.random() - 0.5) * 1.2;
+      const px = h.player.x + Math.sin(back) * 11, pz = h.player.z + Math.cos(back) * 11;
+      if (!this.nav.nearestFree(px, pz, PLAN_CLEAR, _free, 9)) { _free.x = px; _free.z = pz; }
+      if (h.safe(_free.x, _free.z, _safe)) { _free.x = _safe.x; _free.z = _safe.z; }
+      if (!seen) {
+        m.x = _free.x; m.z = _free.z; m.vx = 0; m.vz = 0; m.pathN = 0;
+        m.y = h.groundY(m.x, m.z);
+        return;
+      }
+    }
+    m.slip = { fx: m.x, fz: m.z, tx: _free.x, tz: _free.z, t: 0 };
+    m.pathN = 0;
+  }
+
+  /** Roughly: is (x, z) on the player's screen right now? */
+  private visibleToPlayer(x: number, z: number): boolean {
+    const h = this.host;
+    const dx = x - h.player.x, dz = z - h.player.z;
+    const d = Math.hypot(dx, dz);
+    if (d < 4) return true;
+    if (d > 70) return false;
+    if (Math.abs(shortAngle(Math.atan2(dx, dz) - h.playerHeading())) > 1.05) return false;
+    return this.nav.lineFree(h.player.x, h.player.z, x, z, 0.2);
+  }
+
+  private markBad(x: number, z: number): void {
+    const until = this.time + 12;
+    for (const b of this.bad) if (Math.hypot(b.x - x, b.z - z) < 2) { b.until = until; return; }
+    if (this.bad.length >= 16) this.bad.shift();
+    this.bad.push({ x, z, until });
+  }
+
+  private isBad(x: number, z: number): boolean {
+    for (let k = 0; k < this.bad.length; k++) {
+      const b = this.bad[k];
+      if (b.until > this.time && (b.x - x) ** 2 + (b.z - z) ** 2 < 3.2 * 3.2) return true;
+    }
+    return false;
   }
 
   /**
@@ -1428,14 +1744,22 @@ export class StoryCompanions {
     const inJeep = h.inJeep();
     for (const m of this.mates) {
       if (!onFoot(m)) continue;
-      const near = h.obstacles(m.x, m.z, 3);
-      for (let k = 0; k < near.length; k++) {
-        const o = near[k];
-        if (!o.collidable) continue;
-        const ox = m.x - o.x, oz = m.z - o.z;
-        const od = Math.hypot(ox, oz);
-        const min = o.radius + 1.2;
-        if (od < min && od > 1e-4) { m.x += (ox / od) * (min - od); m.z += (oz / od) * (min - od); }
+      // Out of props — twice, so a Warden pinched between two trunks settles
+      // in the gap instead of being bounced from one into the other.
+      if (!m.slip) {
+        for (let pass = 0; pass < 2; pass++) {
+          const near = h.obstacles(m.x, m.z, 7);
+          let moved = false;
+          for (let k = 0; k < near.length; k++) {
+            const o = near[k];
+            if (!o.collidable) continue;
+            const ox = m.x - o.x, oz = m.z - o.z;
+            const od = Math.hypot(ox, oz);
+            const min = o.radius + BODY;
+            if (od < min && od > 1e-4) { m.x += (ox / od) * (min - od); m.z += (oz / od) * (min - od); moved = true; }
+          }
+          if (!moved) break;
+        }
       }
       // The Mule is solid.
       if (jeep && jeep.isPlaced) {
@@ -1472,7 +1796,7 @@ export class StoryCompanions {
         if (Math.hypot(o.x - medic.x, o.z - medic.z) > 12) continue;
         o.hp = Math.min(MATE_HP, o.hp + (o.sinceHurt > 2 ? 6 : 2.5) * dt);
         this.host.rpm.setVitals(o.rid, o.hp, MATE_HP);
-        if (o.hp < MATE_HP * 0.6) this.say(medic, ['Hold still — patching you up.', 'Stay with me, I’ve got you.'], 18);
+        if (o.hp < MATE_HP * 0.6) this.barkEv(medic, 'patchMate', 18, o);
       }
     }
     // Assign a reviver to each downed Warden the player isn't already on.
@@ -1495,7 +1819,8 @@ export class StoryCompanions {
         best.reviveWho = v;
         best.reviveProg = 0;
         best.mode = 'revive';
-        this.say(best, [`Hang on, ${CAST[v.id].callsign}, I’m coming!`, `Covering ${CAST[v.id].callsign} — going in!`], 4);
+        best.barkT = Math.min(best.barkT, this.time);
+        this.barkEv(best, 'goingToRevive', 4, v);
       }
     }
     for (const o of this.mates) {
@@ -1541,6 +1866,8 @@ export class StoryCompanions {
       // Closing on the player: protect them (veterans much more than rookies).
       if (dPlayer < 14) cost -= (14 - dPlayer) * (1.5 + 4 * s);
       if (big) cost -= 4 * s;
+      // A Howler shields everything round it: it dies first.
+      if (e.type === 'howler') cost -= 8 + 10 * s;
       // Shared out: another Warden is already on it.
       const others = (this.engaged.get(e) ?? 0) - (m.target === e ? 1 : 0);
       if (others > 0 && !big && dPlayer >= 14) cost += others * 9 * (0.4 + s);
@@ -1653,7 +1980,7 @@ export class StoryCompanions {
         m.losT = 0;
         // Something closing on the player: say so as they swing onto it.
         const dP = Math.hypot(next.mesh.position.x - h.player.x, next.mesh.position.z - h.player.z);
-        if (dP < 9 && this.skill > 0.25) this.say(m, ['Got the one on you!', 'I’ve got it — covering you!', 'On it — stay put!'], 10);
+        if (dP < 9 && this.skill > 0.25) this.barkEv(m, 'coverPlayer', 10);
       }
       m.target = next;
     }
@@ -1704,7 +2031,9 @@ export class StoryCompanions {
     if (m.mag <= 0) {
       m.reloadT = w.reload * (1.25 - 0.25 * this.skill);
       h.rpm.setReload(m.rid, m.reloadT);
-      if (this.liveThreats().length > 1) this.say(m, ['Reloading!', 'Changing mags — cover me!', 'Reloading — I’m dry!'], 10);
+      if (this.liveThreats().length > 1) this.barkEv(m, 'reload', 10);
+      // Dry in the open with robots about: find cover to reload behind.
+      if (!m.spot?.cover && this.liveThreats().length > 0) m.decideT = Math.min(m.decideT, 0.1);
       h.sound('reload_magout', m.x, m.y + 3.5, m.z, 0.3, 1);
     }
   }
@@ -1798,7 +2127,7 @@ export class StoryCompanions {
         m.dash = { dx: dx / d, dz: dz / d, t: Math.min(0.42, (d + 3) / 46), hit: new Set() };
         flash();
         h.sound('powerUp', m.x, m.y + 3, m.z, 0.35, 1.3);
-        this.say(m, ['Coming through!', 'Clear a lane!'], 6);
+        this.say(m, ABILITY_BARKS.ranger.lines, 6, ABILITY_BARKS.ranger.mood);
         return true;
       }
       case 'scout': {
@@ -1808,7 +2137,7 @@ export class StoryCompanions {
         if (!(toSpot > 14 || m.mode === 'fallback' || m.mode === 'revive' || (behind && threats.length > 0))) return false;
         m.abilityT = A.dur;
         flash();
-        this.say(m, ['Stim’s in — moving!', 'Adrenaline. Keep up!'], 8);
+        this.say(m, ABILITY_BARKS.scout.lines, 8, ABILITY_BARKS.scout.mood);
         return true;
       }
       case 'heavy': {
@@ -1821,7 +2150,7 @@ export class StoryCompanions {
         m.abilityT = A.dur;
         flash();
         for (const e of this.robotsWithin(18, m.x, m.z)) { e.allyAggressor = m.proxy; e.allyAggroUntil = Date.now() + TAUNT_MS; }
-        this.say(m, ['Shield up — get behind me!', 'Bulwark’s open. On me!'], 8);
+        this.say(m, ABILITY_BARKS.heavy.lines, 8, ABILITY_BARKS.heavy.mood);
         return true;
       }
       case 'operative': {
@@ -1833,7 +2162,7 @@ export class StoryCompanions {
         m.reloadT = 0;
         m.mag = (WEAPON[m.weapon] ?? WEAPON.pistol).mag;
         flash();
-        this.say(m, ['Overclocking — stay clear!', 'Retuning the gun. Watch this.'], 8);
+        this.say(m, ABILITY_BARKS.operative.lines, 8, ABILITY_BARKS.operative.mood);
         return true;
       }
       case 'pyro': {
@@ -1849,7 +2178,7 @@ export class StoryCompanions {
         }
         flash(m.x, m.y + 1, m.z);
         h.sound('explosion_small', m.x, m.y + 1, m.z, 0.5, 1.3);
-        this.say(m, ['Back off — FIRE!', 'Burn, you scrap heaps!'], 7);
+        this.say(m, ABILITY_BARKS.pyro.lines, 7, ABILITY_BARKS.pyro.mood);
         return true;
       }
       case 'medic': {
@@ -1866,14 +2195,17 @@ export class StoryCompanions {
         if (pf < Math.min(bestF, 0.5) && Math.hypot(px - m.x, pz - m.z) < 18) {
           if (h.ability.healPlayer(25) <= 0) return false;
           flash(px, h.player.y - 2.5, pz);
-          this.say(m, ['Hold still, {lead} — this will sting.', 'Stim going in. You’re okay.'], 6);
+          m.barkT = Math.min(m.barkT, this.time);
+          this.barkEv(m, 'patchPlayer', 6);
           return true;
         }
         if (!best) return false;
         best.hp = Math.min(MATE_HP, best.hp + 45);
         h.rpm.setVitals(best.rid, best.hp, MATE_HP);
         flash(best.x, best.y + 2.5, best.z);
-        this.say(m, [`Patching you up, ${CAST[best.id].callsign}.`, 'Stay with me — injector going in.'], 6);
+        this.say(m, ABILITY_BARKS.medic.lines.map((l) => l.replace('{mate}', CAST[best.id].callsign)), 6, ABILITY_BARKS.medic.mood);
+        // …and the patched one feels it.
+        best.pend = { ev: 'healed', at: this.time + 1.7 };
         return true;
       }
       case 'engineer': {
@@ -1893,7 +2225,7 @@ export class StoryCompanions {
         m.charge = { x: best.mesh.position.x, z: best.mesh.position.z, t: 1.3, hold: 0 };
         flash(m.charge.x, h.groundY(m.charge.x, m.charge.z) + 0.6, m.charge.z);
         h.sound('impact_metal', m.charge.x, h.groundY(m.charge.x, m.charge.z) + 1, m.charge.z, 0.4, 1.4);
-        this.say(m, ['Charge set — clear the blast!', 'Fire in the hole!'], 6);
+        this.say(m, ABILITY_BARKS.engineer.lines, 6, ABILITY_BARKS.engineer.mood);
         return true;
       }
       case 'phantom': {
@@ -1910,7 +2242,7 @@ export class StoryCompanions {
         h.rpm.setAvatarVisible(m.rid, false);
         // The robots lose her.
         for (const e of threats) if (e.allyAggressor === m.proxy) e.allyAggroUntil = 0;
-        this.say(m, ['Going dark.', 'Cloaking — they won’t see me.'], 8);
+        this.say(m, ABILITY_BARKS.phantom.lines, 8, ABILITY_BARKS.phantom.mood);
         return true;
       }
     }
@@ -1961,6 +2293,31 @@ export class StoryCompanions {
       z += Math.sin(a) * 3;
     }
     return { x, z };
+  }
+
+  /**
+   * How a Warden sounds right now (StoryDirector overlays it on their lines):
+   * bleeding out, hurt, swamped, or in a firefight. Null = nothing to add.
+   */
+  moodOf(id: ClassId): Mood | null {
+    const m = this.mates.find((x) => x.id === id);
+    if (!m) return null;
+    if (m.downed) return 'critical';
+    const f = m.hp / MATE_HP;
+    if (f < 0.3) return 'critical';
+    if (f < 0.6 && m.sinceHurt < 8) return 'hurt';
+    const n = this.liveThreats().length;
+    if (n >= 6) return 'alarmed';
+    if (n > 0 && m.target) return 'urgent';
+    return null;
+  }
+
+  /** Dev harness: navigation health (plans run, stuck episodes, last-resort recoveries). */
+  navStats(): { plans: number; stuckEvents: number; unsticks: number; stuckNow: string[]; mates: { id: ClassId; path: number; stuck: number; v: number; slip: boolean }[] } {
+    return {
+      plans: this.nav.plans, stuckEvents: this.stuckEvents, unsticks: this.unsticks, stuckNow: this.mates.filter((m) => m.stuck > 0).map((m) => m.id),
+      mates: this.mates.map((m) => ({ id: m.id, path: m.pathN > 0 ? m.pathN - m.pathI : 0, stuck: m.stuck, v: Math.round(Math.hypot(m.vx, m.vz) * 10) / 10, slip: !!m.slip })),
+    };
   }
 
   /** Dev harness readout: where everyone stands, what they carry, how well they shoot, how hurt they are. */
