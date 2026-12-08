@@ -13,7 +13,7 @@
  */
 import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { AnimatePresence, m } from 'motion/react';
-import { ChevronUp, Crosshair, Gauge, Hand, SkipForward } from 'lucide-react';
+import { ChevronUp, Crosshair, Gauge, Hand, SkipForward, Star } from 'lucide-react';
 import { useLaneSlot, LANE_TRANSITION } from '../hudLane';
 import { CAST } from '../../story/storyCast';
 import { moodClass } from '../../story/storyMood';
@@ -120,6 +120,15 @@ function ObjectiveTracker({ objective, hud, isTouch }: { objective: ObjectiveVie
           <span ref={(el) => { hud.current.progressText = el; }} className="hud-num text-[11px] text-white/70" />
           <p ref={(el) => { hud.current.hint = el; }} className="hud-label truncate" style={{ fontSize: 8.5, color: '#ffb265' }} />
         </div>
+        {objective.bonus && (
+          <div ref={(el) => { hud.current.bonusRow = el; }} className="mt-1 flex items-center justify-between gap-2 border-t border-white/[0.07] pt-1" title="Optional bonus challenge">
+            <span className="hud-label flex min-w-0 items-center gap-1" style={{ fontSize: 8.5, color: '#fbbf24' }}>
+              <Star className="h-2.5 w-2.5 flex-shrink-0" strokeWidth={2.6} />
+              <span className="truncate">Bonus · {objective.bonus}</span>
+            </span>
+            <span ref={(el) => { hud.current.bonusText = el; }} className="hud-num flex-shrink-0 text-[10.5px]" style={{ color: 'rgba(251,191,36,0.85)' }} />
+          </div>
+        )}
       </m.div>
     </div>
   );

@@ -223,7 +223,20 @@ export function terrainSegments(terrainDetail: number): number {
 // Returned to the caller so the static terrain uniforms can be created once and
 // the per-frame day-cycle uniforms (uTime etc.) keep their existing wiring.
 export interface TerrainUniforms {
-  [name: string]: { value: number | THREE.Color | THREE.Vector2 | THREE.Vector3 | THREE.Texture };
+  [name: string]: { value: number | THREE.Color | THREE.Vector2 | THREE.Vector3 | THREE.Vector4 | THREE.Texture };
+}
+
+/**
+ * Stand-in for the story road mask (story/StoryRoad.ts) while no road is laid:
+ * same sampler, same program — the layer is switched by `uRoadOn` alone.
+ */
+let _noRoadTex: THREE.DataTexture | null = null;
+function noRoadTexture(): THREE.DataTexture {
+  if (!_noRoadTex) {
+    _noRoadTex = new THREE.DataTexture(new Uint8Array([255, 128, 128, 0]), 1, 1, THREE.RGBAFormat);
+    _noRoadTex.needsUpdate = true;
+  }
+  return _noRoadTex;
 }
 
 /**
@@ -274,6 +287,13 @@ export function createTerrainUniforms(
     uTDetailTint: {
       value: new THREE.Color(profile.groundDetailTint[0], profile.groundDetailTint[1], profile.groundDetailTint[2]),
     },
+    // Story road layer — off unless a chapter lays one (StoryRoad.applyTo).
+    uRoadOn: { value: 0 },
+    uRoadTex: { value: noRoadTexture() },
+    uRoadBox: { value: new THREE.Vector4(0, 0, 1, 1) },
+    uRoadHalf: { value: 7.5 },
+    uRoadCol: { value: new THREE.Color(0x6a4a32) },
+    uRoadWet: { value: 0.5 },
   };
 }
 
@@ -780,6 +800,15 @@ const TERRAIN_FRAG_COMMON = /* glsl */ `
   uniform float uTDetailTexStr;
   uniform float uTDetailNrm;
   uniform vec3  uTDetailTint;
+  // ── Story road (story/StoryRoad.ts): a packed-mud track painted from a
+  // world-space mask — R signed distance from the centreline, GB the road's
+  // lateral axis, A the end fade. uRoadOn = 0 everywhere else.
+  uniform float uRoadOn;
+  uniform sampler2D uRoadTex;
+  uniform vec4  uRoadBox;
+  uniform float uRoadHalf;
+  uniform vec3  uRoadCol;
+  uniform float uRoadWet;
 
   varying vec3  vGroundWorldPos;
   varying float vTerrainSlope;
@@ -876,6 +905,11 @@ export function applyGroundTerrainShader(
     float gWet = 0.0;
     float gCrackMask = 0.0;
     vec2 gDetailSlope = vec2(0.0); // detail-tile relief, consumed by the normal chunk
+    float gRoad = 0.0;             // story road: 0 off the track → 1 on it
+    float gRoadS = 0.0;            // signed units from its centreline (+ = the road's right)
+    vec2  gRoadR = vec2(0.0);      // its lateral axis (world XZ)
+    float gRoadDamp = 0.0;         // damp mud → glossier (roughness chunk)
+    float gRoadAA = 0.0;           // rut detail visibility (fades before it can alias)
     {
       vec2 gWP = vGroundWorldPos.xz;
 
@@ -985,7 +1019,42 @@ export function applyGroundTerrainShader(
         gCrackMask = smoothstep(0.47, 0.5, cv) * (1.0 - smoothstep(0.5, 0.53, cv));
         diffuseColor.rgb += uTCrackCol * gCrackMask * uTCrackGlow * 0.5;
       }
+
+      // ── STORY ROAD ── a packed-mud convoy track: darker compacted earth,
+      // ragged shoulders, two wheel ruts that wander a hand's width, and damp
+      // puddles where the ruts dip (fed into gWet, so they take the same
+      // glint + sky mirror as rain puddles). Only the uniform flag branches —
+      // everything inside runs in uniform control flow.
+      if (uRoadOn > 0.5) {
+        vec2 rUV = (gWP - uRoadBox.xy) * uRoadBox.zw;
+        float rIn = step(0.0, rUV.x) * step(rUV.x, 1.0) * step(0.0, rUV.y) * step(rUV.y, 1.0);
+        vec4 rT = texture2D(uRoadTex, clamp(rUV, 0.0, 1.0));
+        gRoadS = rT.r;
+        gRoadR = rT.gb;
+        float rEdge = (gFbm(gWP * 0.19 + 7.3) - 0.5) * 3.0;
+        gRoad = (1.0 - smoothstep(uRoadHalf - 2.2 + rEdge, uRoadHalf + 1.2 + rEdge, abs(gRoadS))) * clamp(rT.a, 0.0, 1.0) * rIn;
+        gRoadAA = 1.0 - smoothstep(0.3, 1.1, gTexel);
+        float rWob = (gNoise(gWP * 0.045 + 2.0) - 0.5) * 1.1;
+        float rX = abs(gRoadS + rWob) - 2.15;
+        float rRut = exp(-3.2 * rX * rX) * gRoad;
+        vec3 rMud = mix(diffuseColor.rgb * vec3(0.56, 0.47, 0.39), uRoadCol, 0.55);
+        rMud *= 0.92 + gNoise(gWP * 1.9 + 9.0) * 0.16;       // crumbly crown
+        rMud *= 1.0 - rRut * (0.12 + 0.2 * gRoadAA);          // packed, darker ruts
+        diffuseColor.rgb = mix(diffuseColor.rgb, rMud, gRoad);
+        float rPud = smoothstep(0.6, 0.72, gFbm(gWP * 0.085 + 3.1)) * (rRut * 0.9 + 0.12 * gRoad) * uRoadWet;
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.46, rPud);
+        gWet = max(gWet, rPud);
+        gRoadDamp = gRoad * (0.35 + 0.65 * rRut) * uRoadWet;
+        gDetailSlope *= 1.0 - 0.6 * gRoad;
+      }
     }`,
+  );
+
+  // Damp mud on the story road reads glossier than the dry ground around it.
+  shader.fragmentShader = shader.fragmentShader.replace(
+    '#include <roughnessmap_fragment>',
+    `#include <roughnessmap_fragment>
+    roughnessFactor = mix(roughnessFactor, roughnessFactor * 0.55, gRoadDamp);`,
   );
 
   // ── Normal: procedural micro-relief + directional ripples ────────────────
@@ -1019,7 +1088,19 @@ export function applyGroundTerrainShader(
         // Secondary cross-ripple breaks up the regularity of pure dunes.
         float rp2 = dot(gWP, vec2(-uTRippleDir.y, uTRippleDir.x)) * uTRippleScale * 0.37;
         vec3 rdir = vec3(uTRippleDir.x, 0.0, uTRippleDir.y);
-        gPerturb += rdir * (cos(rp) + 0.3 * cos(rp2)) * uTRippleScale * uTRippleStr * gMicro;
+        gPerturb += rdir * (cos(rp) + 0.3 * cos(rp2)) * uTRippleScale * uTRippleStr * gMicro * (1.0 - gRoad);
+      }
+      // Story road relief across the track: rut grooves and pushed-up
+      // shoulders, sloped along its lateral axis (no ripples on packed mud).
+      if (uRoadOn > 0.5) {
+        float rWob = (gNoise(gWP * 0.045 + 2.0) - 0.5) * 1.1;
+        float rS = gRoadS + rWob;
+        float rX = abs(rS) - 2.15;
+        // d/ds of the rut −0.5·e^(−3.2x²) and the berm 0.35·e^(−½b²).
+        float dRut = 3.2 * rX * exp(-3.2 * rX * rX) * sign(rS);
+        float bX = abs(gRoadS) - uRoadHalf - 0.8;
+        float dBerm = -0.35 * bX * exp(-0.5 * bX * bX) * sign(gRoadS);
+        gPerturb -= vec3(gRoadR.x, 0.0, gRoadR.y) * (dRut * gRoadAA + dBerm) * gRoad * 0.55;
       }
       // Detail-tile relief (zero on the tiers that skip the tile).
       gPerturb += vec3(gDetailSlope.x, 0.0, gDetailSlope.y) * uTDetailNrm;
@@ -1157,7 +1238,7 @@ export function applyGroundTerrainShader(
           vec3 spN = normalize(normal + (viewMatrix * vec4(spTilt, 0.0)).xyz);
           float spGlint = pow(max(dot(spN, halfVec), 0.0), 64.0);
           reflectedLight.directSpecular += uSunColor * spGlint * spCore * uTSparkle * 2.2
-            * gMicro * (1.0 - uIsNight) * gSunVis;
+            * gMicro * (1.0 - uIsNight) * gSunVis * (1.0 - gRoad);
         }
       }
 

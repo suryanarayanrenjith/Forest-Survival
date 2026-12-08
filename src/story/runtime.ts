@@ -5,6 +5,7 @@
  */
 export { StoryDirector } from './StoryDirector';
 export { StoryJeep, JEEP_MAX_SPEED } from './StoryJeep';
+export { StoryRoad } from './StoryRoad';
 export { StoryCompanions } from './StoryCompanions';
 export { SquadBallistics } from './SquadBallistics';
 export { StoryProps } from './StoryProps';
@@ -14,3 +15,4 @@ export { CHAPTERS } from './storyChapters';
 export { fillTokens, chapterIntel } from './storyLogic';
 export { CAST } from './storyCast';
 export { barkBank } from './storyBarks';
+export { VERDICT_LABEL, VERDICT_SCORE } from './storyArk';

@@ -19,6 +19,9 @@ export interface StoryHudEls {
   progressText: HTMLSpanElement | null;
   progressWrap: HTMLDivElement | null;
   hint: HTMLParagraphElement | null;
+  /** The bonus challenge's row + readout (when the objective carries one). */
+  bonusRow: HTMLDivElement | null;
+  bonusText: HTMLSpanElement | null;
   speed: HTMLSpanElement | null;
   speedBar: HTMLDivElement | null;
 }
@@ -27,7 +30,7 @@ export function emptyStoryHud(): StoryHudEls {
   return {
     squad: {},
     waypoint: null, waypointLabel: null, waypointDist: null, waypointArrow: null, progressBar: null, progressText: null,
-    progressWrap: null, hint: null, speed: null, speedBar: null,
+    progressWrap: null, hint: null, bonusRow: null, bonusText: null, speed: null, speedBar: null,
   };
 }
 

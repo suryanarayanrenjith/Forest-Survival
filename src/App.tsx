@@ -71,7 +71,7 @@ import GameOver from './components/GameOver';
 import { emptyStoryHud, type StoryHudEls } from './components/story/storyHud';
 import type { ChapterEndInfo } from './components/story/StoryChapterEnd';
 import type {
-  StoryDirector, StoryLaunch, StoryHost, LineView, ObjectiveView, TitleView, ChoiceView, ToastKind,
+  StoryDirector, StoryLaunch, StoryHost, LineView, ObjectiveView, TitleView, ChoiceView, ToastKind, ObjectiveReport,
 } from './story/StoryDirector';
 import { addVoice, storyStore, type Commendation } from './story/storySave';
 import { storyVoice, type VoiceKey } from './story/storyVoice';
@@ -335,6 +335,7 @@ interface StoryEvents {
   complete(r: {
     flags: Flags; squad: Squad; team: ClassId[];
     kills: number; score: number; wave: number; timeS: number; rams: number; fought: ClassId[];
+    report: ObjectiveReport[]; tier: number;
   }): void;
   commend(id: string): void;
   fall(): void;
@@ -1707,6 +1708,16 @@ const ForestSurvivalGame = () => {
     /** Hijack-spike / Subverter successes this run (story objectives count them). */
     let storyHijacks = 0;
     let storyHacks = 0;
+    /** Player health lost + squadmates downed this chapter (ARK grades objectives on them). */
+    let storyHurt = 0;
+    let storyDowns = 0;
+    let storyChargedKills = 0;
+    /**
+     * The campaign escalation in force (StoryDirector → setEscalation): every
+     * story robot spawned takes its plating + damage, and a share arrive
+     * relay-charged. Null outside the story.
+     */
+    let storyEsc: { charged: number; charge: number; hp: number; dmg: number } | null = null;
     let storyEngine: LoopVoice | null = null;
     let storyUpdate: ((dt: number, rawDt: number) => void) | null = null;
     let storyCameraOverride: (() => boolean) | null = null;
@@ -2947,6 +2958,18 @@ const ForestSurvivalGame = () => {
     /** Scavenger sites in the loaded chunks, and the ones already looted this run. */
     const worldSites = new Map<string, Poi>();
     const lootedSites = new Set<string>();
+    // ── STORY ROAD ── a chapter that hands you the Mule lays a mud track
+    // (story/StoryRoad.ts): every scattered prop, random relay mast, barrel
+    // and turret keeps out of a corridor along it, and the ground shader
+    // paints the track. Built from the director's own start pose — the spawn
+    // point and the opening heading (euler.y starts at 0 → heading π) — so it
+    // meets the Mule and the objectives. Story-only; null everywhere else.
+    const storyRoad = storyLaunch?.chapter.road && storyRuntime
+      ? new storyRuntime.StoryRoad(storyLaunch.chapter.road, { x: camera.position.x, z: camera.position.z }, Math.PI)
+      : null;
+    storyRoad?.applyTo(terrainUniforms);
+    /** True when nothing of radius `r` at (x, z) would stand in the road's corridor. */
+    const offStoryRoad = (x: number, z: number, r: number): boolean => !storyRoad || !storyRoad.blocks(x, z, r);
 
     // ── GPU-INSTANCED WORLD PROPS ──────────────────────────────────────────
     // Every tree / rock / bush the chunk streamer scatters is absorbed into
@@ -3181,6 +3204,8 @@ const ForestSurvivalGame = () => {
         x = startX + Math.random() * CHUNK_SIZE;
         z = startZ + Math.random() * CHUNK_SIZE;
         if (worldGen.inSiteClearing(x, z)) continue;
+        // Arches, dunes and the other features run wide (a dune mound is up to 9).
+        if (!offStoryRoad(x, z, Math.max(estRadius, 9))) continue;
         if (!overlapsTerrain(x, z, estRadius)) return { x, z, ok: true };
       }
       return { x, z, ok: false };
@@ -3197,6 +3222,8 @@ const ForestSurvivalGame = () => {
         const z = startZ + Math.random() * CHUNK_SIZE;
         if (worldGen.inSiteClearing(x, z)) continue;
         if (Math.random() > worldGen.propOdds(kind, x, z)) continue;
+        // Solid props keep out of the road's corridor; brush only off the track itself.
+        if (storyRoad && (kind === 'bush' ? storyRoad.onTrack(x, z, 3) : storyRoad.blocks(x, z, kind === 'tree' ? 3.6 : 3))) continue;
         if (!overlapsTerrain(x, z, estRadius)) return { x, z, ok: true };
       }
       return { x: 0, z: 0, ok: false };
@@ -3263,7 +3290,9 @@ const ForestSurvivalGame = () => {
 
       // Scavenger site first, so the forest grows around it (its clearing is
       // kept free of trees and brush). Not in the tutorial's training ground.
-      const site = isTutorialMode ? null : worldGen.poiFor(chunkX, chunkZ);
+      const poi = isTutorialMode ? null : worldGen.poiFor(chunkX, chunkZ);
+      // A site would wall the story road with crates and bunkers: not on it.
+      const site = poi && offStoryRoad(poi.x, poi.z, poi.radius + 6) ? poi : null;
       if (site) {
         buildScavengerSite(site);
         worldSites.set(chunkKey, site);
@@ -3336,6 +3365,7 @@ const ForestSurvivalGame = () => {
         for (let gz = 0; gz < 2; gz++) {
           const grassField = biomeSystem.createGrassField(
             startX + gx * GRASS_CELL, startZ + gz * GRASS_CELL, GRASS_CELL, biome, graphicsPreset.terrainDetail,
+            storyRoad ? (x, z) => storyRoad.onTrack(x, z, 1.5) : undefined,
           );
           if (grassField) addTerrainObject(grassField);
         }
@@ -3579,9 +3609,12 @@ const ForestSurvivalGame = () => {
     // drifts there's usually a barrel within tactical reach instead of the
     // old sparse central cluster. Per-map overrides still scale on top.
     const barrelDensity = mapConfig.barrelDensity ?? 0.55;
+    // Barrels + turrets stay off the story road too (overlapsTerrain otherwise).
+    const overlapsTerrainOrRoad = (x: number, z: number, r: number): boolean =>
+      overlapsTerrain(x, z, r) || !offStoryRoad(x, z, r + 1);
     const barrelCount = Math.round(barrelDensity * 70); // ~39 default · up to ~53 (military)
     const barrels: ExplosiveBarrel[] = barrelCount > 0
-      ? spawnBarrels(scene, barrelCount, overlapsTerrain, 370)
+      ? spawnBarrels(scene, barrelCount, overlapsTerrainOrRoad, 370)
       : [];
 
     // === RANGED SENTINELS (NEW ENEMY ARCHETYPE — TURRETS) ===
@@ -3598,7 +3631,7 @@ const ForestSurvivalGame = () => {
       : classicDifficulty === 'hard' ? 4
       : 3; // adaptive
     const sentinels: RangedSentinel[] = sentinelCount > 0
-      ? spawnRangedSentinels(scene, sentinelCount, overlapsTerrain, 220)
+      ? spawnRangedSentinels(scene, sentinelCount, overlapsTerrainOrRoad, 220)
       : [];
     let sentinelIntroFired = false; // First-encounter intro banner fires once.
     let rangedEnemyIntroFired = false;
@@ -3741,6 +3774,8 @@ const ForestSurvivalGame = () => {
           if (Math.hypot(px - camera.position.x, pz - camera.position.z) < 65) continue;
           if (placed.some(([ox, oz]) => Math.hypot(px - ox, pz - oz) < 130)) continue;
           if (overlapsTerrain(px, pz, 9)) continue;
+          // A random relay's field never reaches the story road.
+          if (storyRoad && storyRoad.dist(px, pz) < uplinkNet.fieldRadius + 30) continue;
           bestX = px; bestZ = pz; ok = true;
         }
         if (!ok) continue; // dense map roll — settle for fewer relays
@@ -3799,6 +3834,8 @@ const ForestSurvivalGame = () => {
       if (netWaveEvent === 'surge') m *= 1 + 0.35 * netWaveEventIntensity;
       else if (netWaveEvent === 'glitch') m *= 1 + 0.20 * netWaveEventIntensity;
       m *= 1 + irradiationCharge(e, Date.now()) * 0.9;
+      // Story: the campaign escalation the robot spawned under.
+      if (e.storyDmg !== undefined) m *= e.storyDmg;
       return m;
     };
     const enemySpeedMult = (e: Enemy): number => {
@@ -10834,6 +10871,7 @@ const ForestSurvivalGame = () => {
       // A hijacked ally that dies (a robot got it, a hazard, a barrel…) is the
       // player's loss, not a kill: no score, streak or drops.
       if (enemy.hijacked) { destroyAlly(enemy); return; }
+      if (enemy.storyCharged === true) storyChargedKills++;
       // A dying enemy is no longer hacked — strip the chip/indicator first.
       clearHackState(enemy);
       // Drop any frost shell / crowd-control so a thawing corpse can't carry it.
@@ -11489,6 +11527,7 @@ const ForestSurvivalGame = () => {
       }
 
       health -= damage;
+      if (damage > 0) storyHurt += damage;
 
       if (damage > 0 && isRadiation) {
         // Radiation ticks: quiet, continuous harm — the geiger crackle +
@@ -18820,8 +18859,8 @@ const ForestSurvivalGame = () => {
         // peak factor stored + the linger clock refreshed, so the buff — and
         // the glowing shell that warns the player about it — persists long
         // after the unit walks out, fading only in the final stretch.
-        if (uplinkPlaced) {
-          const fieldGlow = uplinkFieldFactor(enemy.mesh.position.x, enemy.mesh.position.z);
+        if (uplinkPlaced || enemy.storyCharged === true) {
+          const fieldGlow = uplinkPlaced ? uplinkFieldFactor(enemy.mesh.position.x, enemy.mesh.position.z) : 0;
           if (fieldGlow > 0.1) {
             enemy.irradiatedPower = Math.max(enemy.irradiatedPower ?? 0, fieldGlow);
             enemy.irradiatedUntil = frameNowMs + IRRADIATION_LINGER_MS;
@@ -21923,6 +21962,7 @@ const ForestSurvivalGame = () => {
             }
           },
           downed: (id) => {
+            storyDowns++;
             const how = touchControls.enabled ? 'hold the action button' : `hold ${hudKeyLabel(kb().inspect)}`;
             pushTopBanner({
               id: `story-down-${id}-${performance.now()}`,
@@ -21988,14 +22028,40 @@ const ForestSurvivalGame = () => {
         setEnemyIntro({ id: Date.now(), ...intro, icon: 'crosshair' });
         soundManager.play('powerUp', 0.6, false, 1.2);
       };
+      /**
+       * A story robot takes the campaign's escalation as it spawns: plating and
+       * damage (named bosses get their plating from the director's boss factor
+       * instead), and a share arrive RELAY-CHARGED — pre-soaked in a mast's
+       * bandwidth: the irradiation buff + green shell for the rest of the
+       * fight, a third more plating, and the squad calls them out.
+       */
+      const storyEscalate = (e: Enemy, boss: boolean) => {
+        const esc = storyEsc;
+        if (!esc) return;
+        e.storyDmg = esc.dmg;
+        if (boss) return;
+        let hp = esc.hp;
+        if (e.type !== 'revenant' && Math.random() < esc.charged) {
+          e.storyCharged = true;
+          hp *= 1.3;
+          e.irradiatedPower = Math.max(e.irradiatedPower ?? 0, esc.charge);
+          e.irradiatedUntil = Date.now() + 15 * 60_000;
+        }
+        if (hp !== 1) { e.health *= hp; e.maxHealth *= hp; }
+      };
       const storySpawn = (n: number, mix: Mix | undefined, dist: [number, number], bearing: number | null, spread: number): number => {
         let got = 0;
         for (let k = 0; k < n; k++) {
           const type = rt.StoryDirector.pickFromMix(mix);
           const d = dist[0] + Math.random() * Math.max(0, dist[1] - dist[0]);
           const b = bearing === null ? Math.random() * Math.PI * 2 : bearing + (Math.random() - 0.5) * spread;
+          const before = enemies.length;
           const made = spawnEnemyBatch(1, type as PooledEnemyType, false, d, b);
-          if (made > 0) { got += made; storyIntroduce(type); }
+          if (made > 0) {
+            got += made;
+            storyIntroduce(type);
+            if (enemies.length > before) storyEscalate(enemies[enemies.length - 1], false);
+          }
         }
         return got;
       };
@@ -22011,6 +22077,7 @@ const ForestSurvivalGame = () => {
           const e = enemies[enemies.length - 1];
           e.storyName = spec.name;
           if (spec.hp && spec.hp !== 1) { e.health *= spec.hp; e.maxHealth *= spec.hp; }
+          storyEscalate(e, true);
           out.push(e);
         }
         if (out.length) {
@@ -22415,6 +22482,9 @@ const ForestSurvivalGame = () => {
       let lastProgPct = -1;
       let lastProgShown: boolean | null = null;
       let lastHint = '';
+      let lastBonusText = '';
+      let lastBonusState = 0;
+      let lastBonusRow: HTMLDivElement | null = null;
       let lastSpeed = -1;
       let lastDist = -1;
       const writeHud = () => {
@@ -22426,6 +22496,15 @@ const ForestSurvivalGame = () => {
         const pct = Math.round(live.progressFrac * 100);
         if (els.progressBar && pct !== lastProgPct) { els.progressBar.style.width = `${pct}%`; lastProgPct = pct; }
         if (els.hint && live.hint !== lastHint) { els.hint.textContent = live.hint; lastHint = live.hint; }
+        // Bonus readout (a new objective's tracker remounts the row: repaint it once).
+        if (els.bonusText && (live.bonusText !== lastBonusText || live.bonusState !== lastBonusState || els.bonusRow !== lastBonusRow)) {
+          lastBonusText = live.bonusText;
+          lastBonusState = live.bonusState;
+          lastBonusRow = els.bonusRow;
+          els.bonusText.textContent = live.bonusState === 1 ? '✓ Done' : live.bonusText;
+          els.bonusText.style.color = live.bonusState === 1 ? '#5cff9c' : live.bonusState === -1 ? 'rgba(255,255,255,0.4)' : 'rgba(251,191,36,0.85)';
+          if (els.bonusRow) els.bonusRow.style.opacity = live.bonusState === -1 ? '0.55' : '1';
+        }
         if (els.waypointDist && live.waypoint) {
           const dm = Math.round(Math.hypot(live.waypoint.x - camera.position.x, live.waypoint.z - camera.position.z) * 0.5);
           if (dm !== lastDist) { els.waypointDist.textContent = `${dm} m`; lastDist = dm; }
@@ -22701,6 +22780,10 @@ const ForestSurvivalGame = () => {
         },
         hijacks: () => storyHijacks,
         hacks: () => storyHacks,
+        setEscalation: (esc) => { storyEsc = { charged: esc.charged, charge: esc.charge, hp: esc.hp, dmg: esc.dmg }; },
+        // Adaptive's level (20 … 95) as 0 … 1 — the same read the squad's skill scaling uses.
+        adaptiveSkill: () => Math.max(0, Math.min(1, (adaptiveDifficulty.getDifficulty().level - 20) / 75)),
+        tally: () => ({ hurt: storyHurt, kills: enemiesKilled, downs: storyDowns, rams: storyRams, turned: storyHijacks + storyHacks, charged: storyChargedKills }),
         netEvent: (kind, intensity) => {
           if (kind === 'off') { deactivateNetWaveEvent(); return; }
           if (netWaveEvent !== 'none' && netWaveEvent !== kind) deactivateNetWaveEvent();
@@ -22791,6 +22874,7 @@ const ForestSurvivalGame = () => {
         inJeep: () => storyInJeep,
         jeep: () => (jeep.isPlaced ? { x: jeep.x, z: jeep.z, heading: jeep.heading } : null),
         placeJeep: (x, z, h) => { if (!storyInJeep) jeep.place(x, z, h, visualGroundY); },
+        road: () => storyRoad,
         teleport: (x, z, h) => {
           camera.position.set(x, standingHeight, z);
           velocityY = 0;
@@ -23104,6 +23188,10 @@ const ForestSurvivalGame = () => {
           rounds: () => ({ fired: squadRounds.fired, struck: squadRounds.struck, inFlight: squadRounds.inFlight }),
           point: () => storyDirector?.debugPoint() ?? null,
           calm: () => { storyDirector?.debugQuiet(); storyRemoveHostiles(); },
+          hold: (on: boolean) => { storyTouchHeld = on; },
+          esc: () => storyEsc,
+          live: () => storyDirector?.live ?? null,
+          charged: () => enemies.filter((e) => !e.dead && e.storyCharged === true).length,
         };
       }
     }
@@ -23268,6 +23356,7 @@ const ForestSurvivalGame = () => {
       // CPU data stays, so the next run just re-uploads it).
       disposeGroundDetailTextures();
       disposeNoiseTextures();
+      storyRoad?.dispose();
       if (import.meta.env.DEV) delete (window as unknown as { __fs?: unknown }).__fs;
 
       // Cleanup shared bullet resources
@@ -23948,6 +24037,16 @@ const ForestSurvivalGame = () => {
           freePlayUnlocked: storyStore.get().freePlay,
           guest: !isAuthenticated,
           fates: isFinal ? rt.epilogueFates(squadAfter, r.flags, launch.lead) : undefined,
+          report: r.report.map((x) => ({
+            label: x.label,
+            verdict: x.verdict ? {
+              text: rt.VERDICT_LABEL[x.verdict],
+              tone: rt.VERDICT_SCORE[x.verdict] >= 0.7 ? 'good' as const : rt.VERDICT_SCORE[x.verdict] >= 0.5 ? 'mid' as const : 'bad' as const,
+            } : null,
+            bonus: x.bonus,
+          })),
+          tier: r.tier,
+          difficulty: launch.difficulty.charAt(0).toUpperCase() + launch.difficulty.slice(1),
         });
         // The end screen lists this chapter's commendations itself; their toasts
         // would only stack over the squad grid, so retire them (exit-animated).

@@ -17,7 +17,7 @@ export type BarkEvent =
   | 'hurt' | 'hurtBad' | 'downed' | 'revivedByPlayer' | 'revivedByMate' | 'goingToRevive'
   | 'kill' | 'killStreak' | 'bigKill' | 'reload' | 'clear' | 'coverPlayer' | 'noShot' | 'outOfLine'
   | 'mateDown' | 'playerHurt' | 'patchMate' | 'patchPlayer' | 'stuck' | 'bigSighted' | 'focusHowler'
-  | 'flank' | 'healed';
+  | 'flank' | 'healed' | 'chargedSighted';
 
 interface Entry { mood: Mood; lines: string[] }
 type Table = Partial<Record<ClassId, Entry>> & { any: Entry };
@@ -202,6 +202,18 @@ const B: Record<BarkEvent, Table> = {
     heavy: { mood: 'happy', lines: ['Ha! Good as new. Well — good as old.'] },
     scout: { mood: 'happy', lines: ['Ooh, that’s better! Thank you!'] },
     pyro: { mood: 'relieved', lines: ['… Thanks, doc.'] },
+  },
+  // A relay-charged robot (green shell, pre-soaked in a mast's bandwidth): hits harder, moves faster.
+  chargedSighted: {
+    any: { mood: 'alarmed', lines: ['Green one — it’s charged! Focus it!', 'Charged unit! Drop it before it closes!'] },
+    ranger: { mood: 'urgent', lines: ['Charged one. Take it first.'] },
+    scout: { mood: 'alarmed', lines: ['That one’s glowing — it’s fast, it’s FAST!'] },
+    heavy: { mood: 'urgent', lines: ['Glowing one. Hits like a truck — put it down!'] },
+    operative: { mood: 'urgent', lines: ['Relay-charged unit. Elevated output. Priority target.'] },
+    pyro: { mood: 'angry', lines: ['Already glowing? I’ll make it glow brighter.'] },
+    medic: { mood: 'alarmed', lines: ['Charged unit — don’t let it touch anyone!'] },
+    engineer: { mood: 'alarmed', lines: ['It’s carrying mast charge — that thing’s overvolted!'] },
+    phantom: { mood: 'grim', lines: ['That one drank from the mast.'] },
   },
 };
 

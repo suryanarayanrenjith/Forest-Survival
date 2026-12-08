@@ -15,6 +15,8 @@ import type { ClassId } from '../utils/CharacterModels';
 import type { Enemy } from '../types/game';
 import { CAST } from './storyCast';
 import { inferMood, intensify, strongerMood, type Mood } from './storyMood';
+import { escalation, type Escalation } from './storyEscalation';
+import { gradeObjective, tierLine, verdictLine, VERDICT_SCORE, type ArkTally, type ArkVerdict } from './storyArk';
 import {
   applyEffects, evalCond, fillTokens, resolveAsker, resolveSpeaker,
   type EvalCtx, type Flags, type Squad,
@@ -85,6 +87,15 @@ export interface ObjectiveView {
   /** Where this objective falls in the chapter: step of steps (the route as it stands now). */
   step: number;
   steps: number;
+  /** The optional bonus challenge riding on it (null = none). */
+  bonus: string | null;
+}
+
+/** One line of the chapter's field report (the end screen): what ARK made of each objective. */
+export interface ObjectiveReport {
+  label: string;
+  verdict: ArkVerdict | null;
+  bonus: { label: string; done: boolean } | null;
 }
 export interface TitleView { number: number; title: string; place: string; key: number }
 export interface ChoiceView {
@@ -120,6 +131,10 @@ export type ToastKind = 'objective' | 'checkpoint' | 'kit' | 'support' | 'wave' 
  */
 const SETTLE_S = 2.8; // the banner's 2.4 s on screen + its fold-away
 
+/** Splice sync: how long a signal spike's window stays open, and the share of the job a landed sync is worth. */
+const SYNC_WINDOW = 1.15;
+const SYNC_GAIN = 0.1;
+
 /** Per-frame readouts the overlay polls via a ref (no React state). */
 export interface StoryLive {
   progressText: string;
@@ -129,6 +144,9 @@ export interface StoryLive {
   waypoint: { x: number; y: number; z: number; label: string } | null;
   /** Hint under the objective (e.g. "Get in the Mule"). */
   hint: string;
+  /** The bonus readout ("2 / 4", "38s", "Missed") and its state: 0 open · 1 met · −1 missed. */
+  bonusText: string;
+  bonusState: number;
 }
 
 /** Everything the director may ask of the game. */
@@ -191,6 +209,12 @@ export interface StoryHost {
   supply(): void;
   /** A new objective: reopen the per-wave loot budgets (power-ups, throwables). */
   lootWindow(): void;
+  /** The campaign escalation now in force: App applies it to every story robot it spawns. */
+  setEscalation?(e: Escalation): void;
+  /** Adaptive's live read of the player: 0 struggling … 0.5 even … 1 dominating. */
+  adaptiveSkill?(): number;
+  /** Running totals since the chapter began (ARK grades an objective on the difference). */
+  tally?(): ArkTally;
 
   /** Spawn n robots drawn from `mix` around the player. Returns how many spawned. */
   spawn(n: number, mix: Mix | undefined, dist: [number, number], bearing: number | null, spread: number): number;
@@ -210,6 +234,8 @@ export interface StoryHost {
   inJeep(): boolean;
   jeep(): { x: number; z: number; heading: number } | null;
   placeJeep(x: number, z: number, heading: number): void;
+  /** The chapter's convoy road (StoryRoad), when it lays one: the Mule parks on it. */
+  road?(): StoryRoadApi | null;
   teleport(x: number, z: number, heading: number): void;
   interactHeld(): boolean;
   /** Label for the interact control ("F" / "the ACTION button"). */
@@ -232,9 +258,15 @@ export interface StoryHost {
   props: StoryPropsApi;
 
   checkpoint(c: { beat: number; label: string; flags: Flags; squad: Squad; team: ClassId[] }): void;
-  complete(c: { flags: Flags; squad: Squad; team: ClassId[] }): void;
+  complete(c: { flags: Flags; squad: Squad; team: ClassId[]; report: ObjectiveReport[]; tier: number }): void;
   fail(reason: string): void;
   commend(id: string): void;
+}
+
+/** What the director reads of a chapter's road (story/StoryRoad.ts). */
+export interface StoryRoadApi {
+  nearest(x: number, z: number): { x: number; z: number; heading: number; dist: number; along: number };
+  pointAt(along: number): { x: number; z: number; heading: number };
 }
 
 /** World markers the director shows (implemented in StoryProps.ts). */
@@ -247,6 +279,11 @@ export interface StoryPropsApi {
   /** A glowing feed cable from a junction (the objective) to its mast's base. */
   feed(fromX: number, fromZ: number, mastX: number, mastZ: number, color: number): void;
   clearFeed(): void;
+  /** The field terminal an interact objective is worked at (faces `heading`). */
+  terminal(x: number, z: number, heading: number): void;
+  /** Per frame while it's up: work done (0 … 1), a sync window open, a sync just landed (1 → 0). */
+  terminalState(frac: number, spike: boolean, flash: number): void;
+  clearTerminal(): void;
 }
 
 // ── Internal ────────────────────────────────────────────────────────────────
@@ -259,6 +296,8 @@ interface ObjRun {
   // assault
   wave: number;
   toSpawn: number;
+  /** This wave's robot count after escalation (the script's count × esc.count). */
+  waveTotal: number;
   spawnT: number;
   gapT: number;
   // hold / interact / survive / escape
@@ -333,7 +372,7 @@ function marginFor(o: Objective): number {
 export class StoryDirector {
   readonly chapter: Chapter;
   readonly lead: ClassId;
-  readonly live: StoryLive = { progressText: '', progressFrac: 0, progressShown: false, waypoint: null, hint: '' };
+  readonly live: StoryLive = { progressText: '', progressFrac: 0, progressShown: false, waypoint: null, hint: '', bonusText: '', bonusState: 0 };
 
   private flags: Flags;
   private squad: Squad;
@@ -367,6 +406,35 @@ export class StoryDirector {
   private promptShown: string | null = null;
   private threat: number;
 
+  // ── Escalation + ARK's grades ─────────────────────────────────────────────
+  /** How hard ARK pushes right now (re-read at every objective). */
+  private esc: Escalation;
+  /** The escalation tier ARK last announced. */
+  private escTier: number;
+  /** ARK's read of the player's recent form, 0 … 1 (Adaptive leans on it). */
+  private form = 0.5;
+  /** The run's totals when the live objective began. */
+  private tallyAtStart: ArkTally | null = null;
+  /** Verdicts ARK has said out loud this chapter (it files at most three). */
+  private verdicts = 0;
+  private lastVerdictT = -999;
+  /** Real seconds since the chapter started. */
+  private clock = 0;
+  /** The field report so far (one entry per finished objective). */
+  private report: ObjectiveReport[] = [];
+  /** Throttle for the bonus readout (the tally is read 4× a second, not per frame). */
+  private bonusT = 0;
+  // ── Splice sync (long interact objectives) ────────────────────────────────
+  /** Seconds of work until the next signal spike. */
+  private syncT = 0;
+  /** > 0: a spike's window is open (seconds left) — re-press to lock it. */
+  private syncOpen = 0;
+  /** A sync just landed (1 → 0: the terminal's flash + the prompt's confirmation). */
+  private syncFlash = 0;
+  /** Syncs landed during the live objective. */
+  private syncs = 0;
+  private heldPrev = false;
+
   // Cinematic camera output (read by App around the render call).
   readonly camPos = new THREE.Vector3();
   readonly camLook = new THREE.Vector3();
@@ -393,6 +461,13 @@ export class StoryDirector {
     this.startHeading = host.playerHeading();
     this.lastPoint = { ...this.start };
     host.setThreat(this.threat);
+    // Escalation: the chapter's opening push. Tiers rise mid-chapter
+    // (storyEscalation TIER_AT), so the tier at the chapter's start is the one
+    // ARK has already announced.
+    this.form = host.adaptiveSkill?.() ?? 0.5;
+    this.esc = escalation(launch.difficulty, launch.chapterIndex, 0, this.form);
+    this.escTier = this.esc.tier;
+    host.setEscalation?.(this.esc);
     if (launch.checkpoint > 0) this.fastForward(launch.checkpoint);
   }
 
@@ -480,6 +555,7 @@ export class StoryDirector {
   /** Per sim frame. `dt` follows slow-mo; `rawDt` doesn't (cutscenes, dialogue). */
   tick(dt: number, rawDt: number): void {
     if (this.finished || this.failed) return;
+    this.clock += rawDt;
     this.tickRadio(rawDt);
     if (this.choiceOpen) return;
     if (this.cut) { this.tickCut(rawDt); return; }
@@ -525,7 +601,8 @@ export class StoryDirector {
 
   /** A boss/elite spec with its banner text filled in for this protagonist. */
   private bossSpec(s: BossSpec): BossSpec {
-    return { ...s, name: this.say(s.name), tag: this.say(s.tag), blurb: this.say(s.blurb) };
+    // The escalation's boss factor rides on the script's own multiplier.
+    return { ...s, hp: (s.hp ?? 1) * this.esc.boss, name: this.say(s.name), tag: this.say(s.tag), blurb: this.say(s.blurb) };
   }
 
   private nextBeat(): void {
@@ -583,7 +660,11 @@ export class StoryDirector {
       case 'jeep': {
         const p = b.at ? this.resolve(b.at, true) : this.resolve({ k: 'here' }, true);
         if (b.point) this.points.set(b.point, p);
-        h.placeJeep(p.x, p.z, this.startHeading);
+        // On a chapter with a road, the Mule waits ON it, pointing down it.
+        const road = h.road?.() ?? null;
+        const n = road ? road.nearest(p.x, p.z) : null;
+        if (n && n.dist < 30) h.placeJeep(n.x, n.z, n.heading);
+        else h.placeJeep(p.x, p.z, this.startHeading);
         return false;
       }
       case 'join':
@@ -629,7 +710,7 @@ export class StoryDirector {
     if (this.finished) return;
     this.finished = true;
     this.clearObjective();
-    this.host.complete({ flags: { ...this.flags }, squad: { ...this.squad }, team: [...this.team] });
+    this.host.complete({ flags: { ...this.flags }, squad: { ...this.squad }, team: [...this.team], report: [...this.report], tier: this.esc.tier });
   }
 
   /**
@@ -707,8 +788,16 @@ export class StoryDirector {
     const spot = h.clearSpot(safe.x, safe.z, 0, 6);
     h.teleport(spot.x, spot.z, this.startHeading);
     if (jeepPlaced) {
-      const js = h.clearSpot(spot.x + Math.sin(this.startHeading + Math.PI / 2) * 9, spot.z + Math.cos(this.startHeading + Math.PI / 2) * 9, 0, 6);
-      h.placeJeep(js.x, js.z, this.startHeading);
+      // Back on the road a few lengths ahead of you when there is one near.
+      const road = h.road?.() ?? null;
+      const n = road ? road.nearest(spot.x, spot.z) : null;
+      if (road && n && n.dist < 80) {
+        const q = road.pointAt(n.along + 12);
+        h.placeJeep(q.x, q.z, q.heading);
+      } else {
+        const js = h.clearSpot(spot.x + Math.sin(this.startHeading + Math.PI / 2) * 9, spot.z + Math.cos(this.startHeading + Math.PI / 2) * 9, 0, 6);
+        h.placeJeep(js.x, js.z, this.startHeading);
+      }
     }
     const alive = following.filter((id) => this.squad[id] === 'active' && id !== this.lead);
     if (alive.length) h.squadJoin(alive, true);
@@ -1121,12 +1210,22 @@ export class StoryDirector {
   // ── Objectives ────────────────────────────────────────────────────────────
   private startObjective(o: Objective): void {
     const run: ObjRun = {
-      obj: o, t: 0, point: null, wave: 0, toSpawn: 0, spawnT: 0, gapT: 0, progress: 0,
+      obj: o, t: 0, point: null, wave: 0, toSpawn: 0, waveTotal: 0, spawnT: 0, gapT: 0, progress: 0,
       items: [], taken: [], bosses: [], revealed: false, done: false, base: 0,
     };
     this.spireIndex = -1;
     this.feedMast = null;
     this.host.lootWindow();
+    this.escalate(o);
+    this.tallyAtStart = this.host.tally?.() ?? null;
+    this.live.bonusText = '';
+    this.live.bonusState = 0;
+    this.bonusT = 0;
+    this.syncs = 0;
+    this.syncOpen = 0;
+    this.syncFlash = 0;
+    this.syncT = 3 + Math.random() * 2;
+    this.heldPrev = false;
     if (o.kind === 'hijack') { run.base = this.host.hijacks(); this.host.ensureKit('hijack'); }
     if (o.kind === 'hack') { run.base = this.host.hacks(); this.host.ensureKit('hack'); }
     if ('at' in o && o.at) {
@@ -1134,7 +1233,8 @@ export class StoryDirector {
       if ('point' in o && o.point) this.points.set(o.point, run.point);
       this.lastPoint = run.point;
     }
-    this.trickle = 'trickle' in o ? o.trickle ?? null : o.kind === 'boss' ? o.adds ?? null : null;
+    const trickle = 'trickle' in o ? o.trickle ?? null : o.kind === 'boss' ? o.adds ?? null : null;
+    this.trickle = trickle ? this.scaleTrickle(trickle) : null;
     this.trickleT = this.trickle ? this.trickle.every * 0.5 : 0;
     const h = this.host;
     switch (o.kind) {
@@ -1173,6 +1273,15 @@ export class StoryDirector {
       const mast = this.feedMast as Pt | null;
       if (run.point && mast) h.props.feed(run.point.x, run.point.z, mast.x, mast.z, BEACON_COLOR.interact);
     }
+    // Every interact objective is worked at a real field terminal: its door
+    // faces the way the player came (or the mast whose feed it cuts).
+    if (o.kind === 'interact' && run.point) {
+      const mast = this.feedMast as Pt | null;
+      const face = mast
+        ? Math.atan2(run.point.x - mast.x, run.point.z - mast.z)
+        : Math.atan2(h.player.x - run.point.x, h.player.z - run.point.z);
+      h.props.terminal(run.point.x, run.point.z, face);
+    }
     this.obj = run;
     this.objKey++;
     const pt = run.point;
@@ -1183,6 +1292,7 @@ export class StoryDirector {
       count: o.kind === 'collect' ? run.items.length : o.kind === 'hijack' || o.kind === 'hack' ? o.count : o.kind === 'assault' ? o.waves.length : null,
       color: BEACON_COLOR[o.kind],
       ...this.objectiveStep(),
+      bonus: o.bonus ? this.say(o.bonus.label) : null,
     });
     h.sound('story_objective', 0.5);
     this.live.hint = '';
@@ -1193,7 +1303,7 @@ export class StoryDirector {
     const o = run.obj as Extract<Objective, { kind: 'assault' }>;
     const w = o.waves[run.wave];
     if (!w) return;
-    run.toSpawn = w.count;
+    run.toSpawn = run.waveTotal = Math.max(1, Math.round(w.count * this.esc.count));
     run.spawnT = 0;
     this.host.setThreat(this.threat + run.wave);
     if (w.elite) {
@@ -1201,6 +1311,141 @@ export class StoryDirector {
       const spot = this.host.clearSpot(this.host.player.x + Math.sin(hd) * 48, this.host.player.z + Math.cos(hd) * 48, 0, 10);
       run.bosses.push(...this.host.spawnBoss(this.bossSpec(w.elite), spot.x, spot.z));
     }
+  }
+
+  // ── Escalation + ARK's grades ─────────────────────────────────────────────
+  /**
+   * Read the campaign's escalation curve for this objective (how far into the
+   * campaign, the chosen difficulty, and — on Adaptive — how the player is
+   * doing) and hand it to App. A new tier gets ARK's announcement.
+   */
+  private escalate(o: Objective): void {
+    const { step, steps } = this.objectiveStep();
+    const frac = steps > 1 ? (step - 1) / (steps - 1) : 0;
+    const live = this.host.adaptiveSkill?.() ?? 0.5;
+    this.esc = escalation(this.launch.difficulty, this.launch.chapterIndex, frac, live * 0.6 + this.form * 0.4);
+    this.host.setEscalation?.(this.esc);
+    // Never over a boss's own reveal line: the rise waits for the next objective.
+    if (this.esc.tier > this.escTier && !(o.kind === 'boss' && o.reveal)) {
+      this.escTier = this.esc.tier;
+      const text = tierLine(this.esc.tier);
+      if (text) this.queueRadio({ who: 'ark', text });
+    }
+  }
+
+  /** A script trickle at the current escalation: bigger batches, a higher cap, shorter gaps. */
+  private scaleTrickle(t: Trickle): Trickle {
+    const e = this.esc;
+    const batch = Math.max(1, Math.round(t.batch * e.count));
+    return { ...t, batch, cap: Math.max(batch, Math.round(t.cap * e.count)), every: Math.max(2, t.every * e.cadence) };
+  }
+
+  /**
+   * ARK grades the objective that just ended. The verdict always feeds the
+   * player's form (Adaptive's curve); it's only SAID when it can't trample
+   * the script — nothing scripted for ARK, no cutscene, choice or ending
+   * before the next objective — at most three times a chapter, spaced out.
+   */
+  private grade(run: ObjRun, t: ArkTally | null): ArkVerdict | null {
+    this.tallyAtStart = null;
+    if (!t) return null;
+    const o = run.obj;
+    const v = gradeObjective(t, o.kind === 'boss', o.kind === 'hijack' || o.kind === 'hack');
+    if (!v) return null;
+    this.form = this.form * 0.55 + VERDICT_SCORE[v] * 0.45;
+    if (this.verdicts >= 3 || this.clock - this.lastVerdictT < (v === 'adequate' ? 150 : 60)) return v;
+    if (!this.quietAhead()) return v;
+    this.verdicts++;
+    this.lastVerdictT = this.clock;
+    this.queueRadio({ who: 'ark', text: verdictLine(v, this.launch.chapterIndex + this.verdicts) });
+    return v;
+  }
+
+  /** What happened since the live objective began (null without a tally). */
+  private tallyDiff(): ArkTally | null {
+    const start = this.tallyAtStart;
+    const now = start ? this.host.tally?.() : undefined;
+    if (!start || !now) return null;
+    return {
+      hurt: now.hurt - start.hurt, kills: now.kills - start.kills, downs: now.downs - start.downs,
+      rams: now.rams - start.rams, turned: now.turned - start.turned, charged: now.charged - start.charged,
+    };
+  }
+
+  /** The bonus's count so far (counting kinds) — or −1 for the kinds settled at the end. */
+  private bonusCount(kind: NonNullable<Objective['bonus']>['kind'], d: ArkTally): number {
+    switch (kind) {
+      case 'rams': return d.rams;
+      case 'turned': return d.turned;
+      case 'charged': return d.charged;
+      case 'sync': return this.syncs;
+      default: return -1;
+    }
+  }
+
+  /** Live bonus readout (4× a second): counts tick up, a broken condition fails early. */
+  private tickBonus(run: ObjRun): void {
+    const b = run.obj.bonus;
+    if (!b || this.live.bonusState !== 0) return;
+    const d = this.tallyDiff();
+    if (!d) return;
+    const n = b.n ?? 1;
+    const got = this.bonusCount(b.kind, d);
+    if (got >= 0) {
+      this.live.bonusText = `${Math.min(got, n)} / ${n}`;
+      if (got >= n) this.bonusMet(b);
+      return;
+    }
+    let failed = false;
+    if (b.kind === 'nodowns') { failed = d.downs > 0; this.live.bonusText = ''; }
+    else if (b.kind === 'unhurt') { failed = d.hurt >= n; this.live.bonusText = failed ? '' : `${Math.max(0, Math.round(n - d.hurt))} HP to spare`; }
+    else if (b.kind === 'fast') { const left = n - run.t; failed = left <= 0; this.live.bonusText = failed ? '' : `${Math.ceil(left)}s`; }
+    if (failed) { this.live.bonusState = -1; this.live.bonusText = 'Missed'; }
+  }
+
+  /** The objective ended: settle its bonus (end-measured kinds pass here). */
+  private settleBonus(run: ObjRun, d: ArkTally | null): { label: string; done: boolean } | null {
+    const b = run.obj.bonus;
+    if (!b) return null;
+    if (this.live.bonusState === 0 && d) {
+      const got = this.bonusCount(b.kind, d);
+      const n = b.n ?? 1;
+      const ok = got >= 0 ? got >= n
+        : b.kind === 'nodowns' ? d.downs === 0
+          : b.kind === 'unhurt' ? d.hurt < n
+            : run.t <= n;
+      if (ok) this.bonusMet(b);
+      else this.live.bonusState = -1;
+    }
+    return { label: this.say(b.label), done: this.live.bonusState === 1 };
+  }
+
+  private bonusMet(b: NonNullable<Objective['bonus']>): void {
+    const h = this.host;
+    this.live.bonusState = 1;
+    this.live.bonusText = 'Done';
+    h.ui.toast('Bonus complete', this.say(b.label), '#fbbf24', 'item');
+    h.sound('story_bonus', 0.7);
+    switch (b.reward) {
+      case undefined: break;
+      case 'heal': h.heal(); break;
+      case 'supply': h.supply(); break;
+      default: h.airdrop(b.reward); break;
+    }
+  }
+
+  /** The beats up to the next objective hold no cutscene, choice, ending or scripted ARK line. */
+  private quietAhead(): boolean {
+    const ctx = this.ctx();
+    const isArk = (l: Line) => l.who === 'ark' || (Array.isArray(l.who) && l.who[0] === 'ark');
+    for (let k = this.i + 1; k < this.beats.length; k++) {
+      const b = this.beats[k];
+      if (!evalCond(b.when, ctx)) continue;
+      if (b.t === 'obj') return !(b.obj.kind === 'boss' && b.obj.reveal && isArk(b.obj.reveal));
+      if (b.t === 'cut' || b.t === 'choice' || b.t === 'end' || b.t === 'reveal') return false;
+      if (b.t === 'radio' && b.lines.some(isArk)) return false;
+    }
+    return false;
   }
 
   // ── Quiet-moment chatter ────────────────────────────────────────────────
@@ -1330,8 +1575,8 @@ export class StoryDirector {
         if (run.toSpawn > 0) {
           run.spawnT -= dt;
           if (run.spawnT <= 0) {
-            const opening = run.toSpawn === w.count;
-            const n = Math.min(run.toSpawn, opening ? Math.max(3, Math.ceil(w.count * 0.5)) : 2 + Math.floor(Math.random() * 2));
+            const opening = run.toSpawn === run.waveTotal;
+            const n = Math.min(run.toSpawn, opening ? Math.max(3, Math.ceil(run.waveTotal * 0.5)) : 2 + Math.floor(Math.random() * 2));
             const got = h.spawn(n, w.mix, w.dist ?? [40, 62], this.bearingFor(w.from ?? 'around', run), Math.PI * 2);
             run.toSpawn -= got > 0 ? got : 0;
             // The pool may refuse (cap); retry shortly rather than stall.
@@ -1357,12 +1602,42 @@ export class StoryDirector {
       }
       case 'interact': {
         const near = distTo(run.point) <= 7.5;
-        const text = near ? this.say(o.prompt) : null;
-        if (text !== this.promptShown) { this.promptShown = text; h.ui.prompt(text); }
-        if (near && h.interactHeld() && !h.inJeep()) {
+        const held = near && h.interactHeld() && !h.inJeep();
+        if (held) {
           run.progress += dt;
           if (Math.floor(run.progress * 3) !== Math.floor((run.progress - dt) * 3)) h.sound('story_tick', 0.25, 0.8 + (run.progress / o.seconds) * 0.6);
         }
+        // SPLICE SYNC — on the longer jobs the line throws a signal spike every
+        // few seconds of work: let go and press again inside the window to lock
+        // it for a chunk of progress. Purely a bonus: ignore it and the job just
+        // runs at its normal speed.
+        if (o.seconds >= 12) {
+          if (this.syncOpen > 0) {
+            this.syncOpen -= dt;
+            if (held && !this.heldPrev) {
+              this.syncOpen = 0;
+              this.syncs++;
+              this.syncFlash = 1;
+              run.progress = Math.min(o.seconds, run.progress + o.seconds * SYNC_GAIN);
+              h.sound('story_sync', 0.75);
+            }
+          } else if (held && run.progress < o.seconds * 0.92) {
+            this.syncT -= dt;
+            if (this.syncT <= 0) {
+              this.syncOpen = SYNC_WINDOW;
+              this.syncT = 4.2 + Math.random() * 2.6;
+              h.sound('story_spike', 0.6);
+            }
+          }
+        }
+        if (this.syncFlash > 0) this.syncFlash = Math.max(0, this.syncFlash - dt * 1.6);
+        this.heldPrev = held;
+        const text = !near ? null
+          : this.syncOpen > 0 ? `Signal spike — tap ${h.interactLabel()} again!`
+            : this.syncFlash > 0.45 ? 'Sync locked!'
+              : this.say(o.prompt);
+        if (text !== this.promptShown) { this.promptShown = text; h.ui.prompt(text); }
+        h.props.terminalState(Math.min(1, run.progress / o.seconds), this.syncOpen > 0, this.syncFlash);
         this.live.hint = near ? '' : 'Get to the marker';
         if (run.progress >= o.seconds) run.done = true;
         break;
@@ -1413,6 +1688,8 @@ export class StoryDirector {
     }
 
     this.updateLive(run);
+    this.bonusT -= dt;
+    if (this.bonusT <= 0) { this.bonusT = 0.25; this.tickBonus(run); }
     if (run.done) this.completeObjective();
   }
 
@@ -1543,6 +1820,10 @@ export class StoryDirector {
     if (run.obj.kind === 'interact' && this.spireIndex >= 0) { this.host.silenceSpire(this.spireIndex); this.spireIndex = -1; }
     this.host.ui.toast('Objective complete', this.say(run.obj.label), OBJECTIVE_ACCENT, 'objective');
     this.host.sound('story_complete', 0.7);
+    const diff = this.tallyDiff();
+    const bonus = this.settleBonus(run, diff);
+    const verdict = this.grade(run, diff);
+    this.report.push({ label: this.say(run.obj.label), verdict, bonus });
     this.clearObjective();
     this.settlePending = true;
     this.nextBeat();
@@ -1557,6 +1838,7 @@ export class StoryDirector {
     this.host.props.clearBeacon();
     this.host.props.clearItems();
     this.host.props.clearFeed();
+    this.host.props.clearTerminal();
     // An abandoned cut gives the mast its field back.
     if (this.spireIndex >= 0) { this.host.dampSpire(this.spireIndex, false); this.spireIndex = -1; }
     this.feedMast = null;

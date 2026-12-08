@@ -17,6 +17,7 @@ import { CHAPTERS } from '../../src/story/storyChapters';
 import { applyEffects, evalCond, fillTokens, initialSquad, resolveAsker, resolveSpeaker, type EvalCtx, type Flags, type Squad } from '../../src/story/storyLogic';
 import { ABILITY_BARKS, allBarks, BEARINGS, CALL_NAME, contactLines, onYouLines } from '../../src/story/storyBarks';
 import { CAST, VOICE_SAMPLES } from '../../src/story/storyCast';
+import { allArkLines } from '../../src/story/storyArk';
 import { inferMood, intensify, strongerMood, type Mood } from '../../src/story/storyMood';
 import { BAKE_GEN, bakeId, levelGain, NEURAL_CAST, paceFor, speakable, trimSpan, voiceKey, type NeuralKey } from '../../src/story/voiceKeys';
 
@@ -151,6 +152,9 @@ export function collect(opts: { live: boolean; barks: boolean }): { lines: BakeL
 
   // ── Settings → Audio "Hear the cast" samples (spoken without a mood) ──────
   for (const [who, text] of Object.entries(VOICE_SAMPLES)) add(who as NeuralKey, 'neutral', text, 'cut');
+
+  // ── ARK's objective grades + escalation-tier announcements (StoryDirector.grade / escalate) ──
+  for (const text of allArkLines()) add('ark', inferMood(text, 'ark'), text, 'radio');
 
   // ── Squad barks: every table line, contact call, power — for every lead ──
   if (opts.barks) {

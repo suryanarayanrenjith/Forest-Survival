@@ -909,6 +909,8 @@ varying float vBladeR;
    */
   createGrassField(
     startX: number, startZ: number, size: number, biome: BiomeType, detailMult = 1,
+    /** Leave bare ground where this returns true (the story road's track). */
+    skip?: (x: number, z: number) => boolean,
   ): TerrainObject | null {
     const density = this.grassConfigs[biome].density;
     if (density <= 0) return null;
@@ -933,13 +935,17 @@ varying float vBladeR;
     const hsl = { h: 0, s: 0, l: 0 };
     base.getHSL(hsl);
     let placed = 0;
-    while (placed < count) {
+    // Patches hold ≥3 tufts, so `count` patch attempts is never reached
+    // unless `skip` rejects them — then it bounds a field that is all road.
+    let patches = 0;
+    while (placed < count && patches++ < count) {
       const cx = startX + Math.random() * size;
       const cz = startZ + Math.random() * size;
       const patch = 3 + Math.floor(Math.random() * 6);
       const spread = 0.8 + Math.random() * 1.6;
       // A patch shares a hue; dry patches go straw-coloured.
       const dry = Math.random() < 0.18 ? 0.35 + Math.random() * 0.4 : 0;
+      if (skip && skip(cx, cz)) continue;
       for (let b = 0; b < patch && placed < count; b++) {
         const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * spread;
         pos.set(cx + Math.cos(a) * r, 0, cz + Math.sin(a) * r);

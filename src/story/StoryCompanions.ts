@@ -807,6 +807,8 @@ export class StoryCompanions {
   /** Rounds the squad had fired when the current contact began, and when "Clear." was last called. */
   private fightShots = 0;
   private lastClear = -99;
+  /** Last "charged unit" call (one every 40 s — late chapters bring several). */
+  private lastCharged = -99;
   private readonly seen = new Set<Enemy>();
   private seenSweepT = 0;
 
@@ -869,6 +871,8 @@ export class StoryCompanions {
         if (e.type === 'howler' && this.callout('focusHowler', 4, p)) continue;
         // Something huge: fear or appetite, in each Warden's own words.
         if ((e.type === 'boss' || e.isMiniBoss === true) && this.callout('bigSighted', 4, p)) continue;
+        // Relay-charged (the green shell): harder-hitting and quicker — kill it first.
+        if (e.storyCharged === true && this.time - this.lastCharged > 40 && this.callout('chargedSighted', 4, p)) { this.lastCharged = this.time; continue; }
         if (!kind && !big && Math.random() < 0.45) continue; // not every grunt gets a call
         this.callout(contactLines(kind, where), big || kind ? 3.5 : 5, p, where === 'behind' || big ? 'alarmed' : 'urgent');
       }

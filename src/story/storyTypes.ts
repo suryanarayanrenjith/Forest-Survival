@@ -150,7 +150,30 @@ export interface BossSpec {
   dist?: number;
 }
 
-export type Objective =
+/**
+ * An optional challenge riding on an objective ("Bonus · nobody goes down").
+ * Measured over the objective; met = a toast, the reward, and a tick on the
+ * chapter's field report. Never required — failing it changes nothing else.
+ */
+export interface Bonus {
+  label: string;
+  /**
+   *   nodowns   no squadmate goes down
+   *   unhurt    the player loses under `n` health
+   *   fast      done inside `n` seconds
+   *   rams      run down `n` robots with the Mule
+   *   turned    turn `n` robots (spike or chip)
+   *   charged   destroy `n` relay-charged robots
+   *   sync      land `n` splice syncs (interact objectives)
+   */
+  kind: 'nodowns' | 'unhurt' | 'fast' | 'rams' | 'turned' | 'charged' | 'sync';
+  n?: number;
+  reward?: AirdropKind | 'heal' | 'supply';
+}
+
+export type Objective = ObjectiveCore & { bonus?: Bonus };
+
+type ObjectiveCore =
   /** Get to a point (on foot or in the Mule). */
   | { kind: 'reach'; at: Anchor; label: string; radius?: number; point?: string; trickle?: Trickle }
   /** Get to a point IN the Mule. */
@@ -284,6 +307,24 @@ export type Beat =
  */
 export type RecapLine = string | { text: string; when: Cond };
 
+/**
+ * A driveable mud track for the chapter (StoryRoad.ts): props, random relay
+ * masts, barrels and turrets keep out of a corridor along it, and the ground
+ * shader paints it. Only chapters that hand you the Mule lay one.
+ */
+export interface RoadSpec {
+  /** Centreline through these points in the chapter's start frame: [forward, right] (units; ~3 per metre). */
+  pts: [number, number][];
+  /** Half-width of the visible track (default 7.5). */
+  half?: number;
+  /** Half-width of the prop-free corridor, to a prop's edge (default 15). */
+  clear?: number;
+  /** Mud colour (sRGB hex). */
+  color?: number;
+  /** 0 dry … 1 puddles standing in the ruts. */
+  wet?: number;
+}
+
 /** A dossier entry the player unlocks by finishing a chapter. */
 export interface Intel {
   /** Stable id (unique across the campaign). */
@@ -323,5 +364,7 @@ export interface Chapter {
    * chapter (no spoilers of its own beats).
    */
   chatter?: Line[][];
+  /** The convoy road the Mule drives (start-frame points; see RoadSpec). */
+  road?: RoadSpec;
   beats: Beat[];
 }

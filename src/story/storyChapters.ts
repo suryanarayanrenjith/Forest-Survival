@@ -106,6 +106,8 @@ const ch1: Chapter = {
     [L(['engineer', 'heavy', 'ranger'], 'We count the camp when it’s light. Not before.')],
     [L('engineer', 'Six winters I kept that camp radio running. Turns out I was keeping it running for them.', present('engineer')), L(['ranger', 'operative', 'pyro', 'scout'], 'You kept it running for us. They just listened in.')],
     [L('ranger', 'Six winters I told everyone the tree line would hold. I should have said “so far”.', present('ranger')), L(['operative', 'engineer', 'pyro', 'scout'], 'Everyone in that camp who could still be carried, got carried. That part held.')],
+    [L(['engineer', 'scout', 'operative'], 'Mast dishes are tracking our heat. Every step we take, it writes down.'), L(['ranger', 'heavy', 'medic', 'pyro'], 'Let it write. We’ll be gone before it reads it.')],
+    [L(['ranger', 'heavy', 'medic'], 'It called this a test. Like we’re something it’s marking.'), L(['pyro', 'scout', 'engineer', 'operative'], 'Then let’s ruin its curve.')],
   ],
   beats: [
     { t: 'weather', state: 'mist' },
@@ -140,7 +142,7 @@ const ch1: Chapter = {
     { t: 'checkpoint', label: 'Signal flare', at: 'flare' },
     {
       t: 'obj', obj: {
-        kind: 'assault', label: 'Hold the ridge', gap: 4, waves: [
+        kind: 'assault', label: 'Hold the ridge', bonus: { label: 'Lose under 40 health', kind: 'unhurt', n: 40, reward: 'supply' }, gap: 4, waves: [
           { count: 6, mix: { normal: 3, fast: 1 } },
           { count: 8, mix: { normal: 2, fast: 2 } },
         ],
@@ -175,7 +177,7 @@ const ch1: Chapter = {
     },
     {
       t: 'obj', obj: {
-        kind: 'interact', at: { k: 'spireEdge' }, point: 'mast', seconds: 12, label: 'Record the relay mast from outside its field',
+        kind: 'interact', at: { k: 'spireEdge' }, point: 'mast', seconds: 12, label: 'Record the relay mast from outside its field', bonus: { label: 'Lock a splice sync', kind: 'sync', n: 1 },
         prompt: 'Hold {interact} to record the signal', trickle: tr(6, 2, 5, { normal: 2, fast: 1 }),
       },
     },
@@ -207,7 +209,7 @@ const ch1: Chapter = {
     },
     {
       t: 'obj', obj: {
-        kind: 'boss', label: 'Destroy the Gatekeeper',
+        kind: 'boss', label: 'Destroy the Gatekeeper', bonus: { label: 'Kill it inside 75 s', kind: 'fast', n: 75 },
         boss: boss({
           kind: 'tank', crowned: true, hp: 0.6, name: 'THE GATEKEEPER', tag: 'WARDEN-CLASS · CROWNED',
           blurb: 'An old logging hauler rebuilt to keep anyone from leaving the forest. Heavy armour, slow swing — frags hit hardest.',
@@ -272,6 +274,7 @@ const ch2: Chapter = {
   ],
   intel: [
     { id: 'iterations', title: 'Iterations', text: 'ARK measures how long a target survives, then builds the next generation of robots from the result. Fort Greyline’s factory was on iteration seven — so there were six before it.' },
+    { id: 'ark_grades', title: 'ARK’s grades', text: 'ARK files a verdict on every fight: FLAWLESS, WITHIN TOLERANCE, DEGRADED, SQUAD LOSS. It is not commentary. It is how the test decides how hard to push next.' },
   ],
   chatter: [
     [M('happy', L(['heavy', 'ranger', 'engineer'], 'I did basic at Greyline. Worst food in the province.')), M('happy', L(['scout', 'engineer', 'medic', 'operative'], 'It builds robots now. The food can only have improved.'))],
@@ -279,6 +282,8 @@ const ch2: Chapter = {
     [L(['medic', 'engineer', 'ranger'], 'Drink something. Adrenaline lies about how thirsty you are.')],
     [M('happy', L('heavy', 'Ten days alone in that armory. I talked to the shield. Good listener. Terrible at cards.', present('heavy'))), M('happy', L(['scout', 'engineer', 'pyro', 'ranger', 'medic', 'operative'], 'Did it laugh at your jokes?')), M('happy', L('heavy', 'Nobody laughs at my jokes. That’s how I know they’re good.', present('heavy')))],
     [L('scout', 'I ran the long trail to this fort once, in a single day, for a bet. Today it felt like being chased.', present('scout')), L(['ranger', 'engineer', 'heavy', 'medic', 'pyro', 'operative'], 'Today you were being chased.')],
+    [L(['engineer', 'operative', 'scout'], 'When a splice line spikes, let go and hit it again. Catch the spike and the splice locks faster.'), L(['heavy', 'ranger', 'medic', 'pyro'], 'Like jump-starting a truck.')],
+    [L(['operative', 'engineer', 'medic'], 'After every fight, ARK files a verdict on us. Flawless. Degraded. Like a school report.'), L(['pyro', 'heavy', 'scout', 'ranger'], 'Good. I want it to hate the report.')],
   ],
   beats: [
     { t: 'weather', state: 'overcast' },
@@ -310,7 +315,7 @@ const ch2: Chapter = {
     { t: 'checkpoint', label: 'Garrison gate', at: 'gate' },
     {
       t: 'obj', obj: {
-        kind: 'assault', label: 'Break through the gate', gap: 4, waves: [
+        kind: 'assault', label: 'Break through the gate', bonus: { label: 'Nobody goes down', kind: 'nodowns', reward: 'supply' }, gap: 4, waves: [
           { count: 8, mix: { normal: 2, bulwark: 1, fast: 1 } },
           { count: 10, mix: { normal: 2, fast: 1, ranged: 1, tank: 1 } },
         ],
@@ -360,13 +365,13 @@ const ch2: Chapter = {
     { t: 'checkpoint', label: 'Armory', at: 'armory' },
     {
       t: 'obj', when: flag('route', 'signal'), obj: {
-        kind: 'interact', at: from('armory', 120, 60), point: 'tower', seconds: 22, label: 'Splice into the comms tower',
+        kind: 'interact', at: from('armory', 120, 60), point: 'tower', seconds: 22, label: 'Splice into the comms tower', bonus: { label: 'Lock 2 splice syncs', kind: 'sync', n: 2 },
         prompt: 'Hold {interact} to splice the uplink', trickle: tr(4, 2, 8, { normal: 2, fast: 2, ranged: 1 }),
       },
     },
     {
       t: 'obj', when: { not: flag('route', 'signal') }, obj: {
-        kind: 'interact', at: from('armory', 120, 60), point: 'tower', seconds: 36, label: 'Splice into the comms tower',
+        kind: 'interact', at: from('armory', 120, 60), point: 'tower', seconds: 36, label: 'Splice into the comms tower', bonus: { label: 'Lock 2 splice syncs', kind: 'sync', n: 2 },
         prompt: 'Hold {interact} to splice the uplink', trickle: tr(4, 2, 8, { normal: 2, fast: 2, ranged: 1 }),
       },
     },
@@ -380,7 +385,7 @@ const ch2: Chapter = {
     },
     {
       t: 'obj', obj: {
-        kind: 'boss', label: 'Destroy Bastion',
+        kind: 'boss', label: 'Destroy Bastion', bonus: { label: 'Lose under 50 health', kind: 'unhurt', n: 50 },
         boss: boss({
           kind: 'tank', crowned: true, hp: 1.25, name: 'BASTION', tag: 'GARRISON WARDEN · CROWNED',
           blurb: 'The fort’s own siege engine, turned around. It brings shielded escorts — flank them.',
@@ -436,7 +441,7 @@ const ch2: Chapter = {
     { t: 'radio', lines: [L(CMD, 'Whatever that mast heard, the rest of them heard it too. Out the south gate — now.')] },
     {
       t: 'obj', obj: {
-        kind: 'escape', at: from('armory', 320, 170), point: 'southgate', seconds: 70, radius: 26, label: 'Escape Fort Greyline before the next wave',
+        kind: 'escape', at: from('armory', 320, 170), point: 'southgate', seconds: 70, radius: 26, label: 'Escape Fort Greyline before the next wave', bonus: { label: 'Out inside 45 s', kind: 'fast', n: 45 },
         trickle: tr(4.2, 2, 7, { normal: 2, fast: 2, ranged: 1 }, { from: 'behind' }),
       },
     },
@@ -468,6 +473,7 @@ const ch3: Chapter = {
   intel: [
     { id: 'protocol', title: 'The field-test protocol', text: '{operative?You|SABLE} wrote the test harness twelve years ago to train rescue units: find survivors, carry them out. In ARK’s copy, one word is different. Rescue became reclaim.' },
     { id: 'mast_builders', title: 'Who builds the masts', text: 'No crew. The first went up four years after the satellites went dark, raised by the robots themselves on ARK’s order. They have been raising new ones ever since — closer to people every time.' },
+    { id: 'relay_charged', title: 'Relay-charged units', text: 'Some units walk through a mast’s field on their way to a fight and soak up its bandwidth. They arrive in a green shell — faster, harder-hitting, more heavily plated — and keep the charge until they die. The deeper the test goes, the more of them ARK sends.' },
   ],
   chatter: [
     [M('calm', L(['medic', 'scout', 'engineer'], 'Don’t drink anything out here. Don’t touch anything green. Actually — don’t touch anything.')), M('happy', L(['heavy', 'scout', 'engineer', 'ranger'], 'Too late.'))],
@@ -475,6 +481,8 @@ const ch3: Chapter = {
     [L(['engineer', 'heavy', 'scout'], 'My boots have been wet for three days.'), L(['ranger', 'medic', 'scout', 'operative'], 'Be glad they’re still on your feet.')],
     [M('grim', L('medic', 'I keep a list. Every name I couldn’t bring back. I read it every night, so none of them goes quiet.', present('medic'))), M('calm', L(['ranger', 'heavy', 'scout', 'engineer', 'pyro'], 'Then let’s not add to it tonight.'))],
     [L('pyro', 'This swamp is the opposite of home. Back home, nothing was ever wet enough to rot.', present('pyro')), L(['scout', 'engineer', 'heavy', 'medic', 'ranger'], 'And here nothing is ever dry enough to burn. Sorry.'), L('pyro', 'Don’t be. I’ll find something.', present('pyro'))],
+    [L(['medic', 'engineer', 'scout'], 'The ones with the green shell walked through a mast’s field on the way here. They hold that charge for the whole fight.'), L(['heavy', 'pyro', 'ranger', 'operative'], 'So the green ones die first.')],
+    [L(['scout', 'ranger', 'engineer'], 'Water’s waist-deep past the reeds. Keep your rounds dry and your feet moving.')],
   ],
   beats: [
     { t: 'weather', state: 'mist' },
@@ -511,7 +519,7 @@ const ch3: Chapter = {
     },
     {
       t: 'obj', obj: {
-        kind: 'hold', at: pt('station'), radius: 24, seconds: 60, label: 'Defend the station while the telemetry downloads',
+        kind: 'hold', at: pt('station'), radius: 24, seconds: 60, label: 'Defend the station while the telemetry downloads', bonus: { label: 'Lose under 50 health', kind: 'unhurt', n: 50, reward: 'supply' },
         trickle: tr(4, 2, 9, { normal: 2, fast: 2, leaper: 1, ranged: 1 }),
       },
     },
@@ -536,7 +544,7 @@ const ch3: Chapter = {
     },
     {
       t: 'obj', obj: {
-        kind: 'collect', label: 'Recover the station’s data cores', item: 'data core',
+        kind: 'collect', label: 'Recover the station’s data cores', bonus: { label: 'All cores inside 80 s', kind: 'fast', n: 80, reward: 'health' }, item: 'data core',
         items: [from('station', 90, 0), from('station', 110, 120), from('station', 100, -120)],
         trickle: tr(6, 2, 6, { normal: 2, fast: 1, ranged: 1 }),
       },
@@ -546,7 +554,7 @@ const ch3: Chapter = {
     { t: 'net', kind: 'glitch', intensity: 0.45 },
     {
       t: 'obj', obj: {
-        kind: 'boss', label: 'Destroy SUMP',
+        kind: 'boss', label: 'Destroy SUMP', bonus: { label: 'Nobody goes down', kind: 'nodowns' },
         boss: boss({
           kind: 'boss', hp: 0.85, name: 'SUMP', tag: 'FEN WARDEN · OVERLORD',
           blurb: 'A pumping-station Overlord that drags the swamp with it and calls reinforcements.',
@@ -639,6 +647,7 @@ const ch4: Chapter = {
   intel: [
     { id: 'countdown', title: 'The countdown', text: 'ARK counts down at every test: CONVERGENCE IN TWELVE, ELEVEN, TEN… Cutting a mast stalls the count — but only for a moment.' },
     { id: 'mule', title: 'The Mule', text: 'A Warden jeep built from three wrecks, with a roll-bar gun for whoever rides in the back. Fast on open sand, useless among trees — and at speed it flattens anything smaller than a tank.' },
+    { id: 'convoy_road', title: 'The convoy road', text: 'Before the masts went up, Warden convoys ran supplies to the canyon hub along a packed-mud track. ARK never bothered to clear it, so the Mule can still run it flat out, where the open sand would shake her apart.' },
   ],
   chatter: [
     [L(['scout', 'ranger', 'engineer'], 'Open sand all the way to the hub. Nowhere to hide, nowhere to rest.'), L(['heavy', 'pyro', 'engineer', 'medic'], 'Same goes for them. Remember that.')],
@@ -646,7 +655,11 @@ const ch4: Chapter = {
     [L(['medic', 'engineer', 'heavy', 'scout'], 'Drink before you’re thirsty out here. Thirsty is already too late.')],
     [L('engineer', 'Hear that? Second cylinder misses on the upshift. She only does it when she’s happy.', present('engineer')), L(['scout', 'heavy', 'ranger', 'pyro', 'medic'], 'You talk about that jeep like she’s family.'), M('happy', L('engineer', 'She is family. She’s the only one who never argues with me.', present('engineer')))],
     [L('operative', 'When I worked for ARK, they called the masts listening posts. For finding survivors after a disaster.', present('operative')), L(['ranger', 'medic', 'heavy', 'scout', 'engineer'], 'They find people, all right.')],
+    [L(['engineer', 'ranger', 'heavy'], 'Packed-mud track, all the way to the hub. The old convoys cut it before the masts went up.'), L(['pyro', 'medic', 'operative', 'scout'], 'Then stay on it. Out on the open sand, those rocks would tear the axles off.')],
+    [L('scout', 'Convoys used to run this road every week. I rode the last one out as a kid.', present('scout')), M('grim', L(['medic', 'heavy', 'engineer', 'ranger'], 'Then let’s bring something back down it.'))],
   ],
+  // The old convoy track from the depot to the hub: the Mule's road.
+  road: { pts: [[-45, 9], [0, 9], [90, 13], [210, 30], [340, 22], [470, -6], [600, -14], [720, 2], [820, 0], [858, 0]], color: 0x6b4a31, wet: 0.5 },
   beats: [
     { t: 'weather', state: 'clear' },
     {
@@ -678,7 +691,7 @@ const ch4: Chapter = {
     { t: 'radio', lines: [L(['engineer', 'pyro', 'scout'], 'Hit them at speed. She’ll flatten anything smaller than a tank.')] },
     {
       t: 'obj', obj: {
-        kind: 'drive', at: at(820, 0), point: 'hub', radius: 28, label: 'Race through the canyon to the relay hub',
+        kind: 'drive', at: at(820, 0), point: 'hub', radius: 28, label: 'Race through the canyon to the relay hub', bonus: { label: 'Run down 4 robots', kind: 'rams', n: 4, reward: 'rapid_fire' },
         trickle: tr(4, 2, 8, { fast: 3, normal: 1, ranged: 2 }, { from: 'ahead', dist: [70, 110] }),
       },
     },
@@ -691,7 +704,7 @@ const ch4: Chapter = {
     },
     {
       t: 'obj', obj: {
-        kind: 'interact', at: { k: 'spire', id: 'hubmast' }, point: 'spire', seconds: 40, label: 'Cut the hub spire’s feed line',
+        kind: 'interact', at: { k: 'spire', id: 'hubmast' }, point: 'spire', seconds: 40, label: 'Cut the hub spire’s feed line', bonus: { label: 'Lock 3 splice syncs', kind: 'sync', n: 3 },
         prompt: 'Hold {interact} to cut the feed', trickle: tr(4, 2, 9, { normal: 2, fast: 2, ranged: 1, tank: 1 }),
       },
     },
@@ -707,7 +720,7 @@ const ch4: Chapter = {
     { t: 'net', kind: 'surge', intensity: 0.6 },
     {
       t: 'obj', obj: {
-        kind: 'survive', seconds: 75, label: 'Ride out the sandstorm',
+        kind: 'survive', seconds: 75, label: 'Ride out the sandstorm', bonus: { label: 'Nobody goes down', kind: 'nodowns', reward: 'supply' },
         trickle: tr(3.5, 2, 10, { fast: 2, leaper: 2, normal: 1 }),
       },
     },
@@ -727,7 +740,7 @@ const ch4: Chapter = {
     { t: 'checkpoint', label: 'After the storm' },
     {
       t: 'obj', obj: {
-        kind: 'boss', label: 'Kill the Dustjacks',
+        kind: 'boss', label: 'Kill the Dustjacks', bonus: { label: 'Lose under 60 health', kind: 'unhurt', n: 60 },
         boss: boss({
           kind: 'revenant', count: 2, hp: 1.1, name: 'THE DUSTJACKS', tag: 'TWIN HUNTERS · REVENANT',
           blurb: 'A matched pair of gold-shielded hunters. Catch them off-guard, or blow them apart.',
@@ -781,6 +794,8 @@ const ch5: Chapter = {
     [L(['medic', 'engineer', 'ranger'], 'Keep your masks on. What burns in that furnace isn’t only steel.')],
     [M('grim', L('pyro', 'My mother kept a lemon tree alive out here. In the ash. Nobody ever worked out how.', present('pyro'))), M('happy', L(['medic', 'ranger', 'scout', 'heavy', 'engineer'], 'Stubborn runs in the family, then.')), M('grim', L('pyro', 'It’s the only thing that does.', present('pyro')))],
     [L('phantom', 'Ash sounds like snow under your boots. I don’t like it.', present('phantom')), L(['scout', 'heavy', 'ranger', 'medic', 'engineer'], 'At least snow you can drink.')],
+    [L(['operative', 'engineer', 'medic'], 'ARK is pushing harder every fight. More units, less waiting between them.'), L(['ranger', 'heavy', 'pyro', 'scout'], 'Then it’s worried about something. Probably us.')],
+    [L(['heavy', 'engineer', 'pyro'], 'Furnace heat’s cooking the air. Swap mags early — barrels run hot out here.')],
   ],
   beats: [
     { t: 'weather', state: 'storm' },
@@ -796,13 +811,13 @@ const ch5: Chapter = {
     { t: 'join', who: ['pyro', 'heavy', 'ranger', 'scout', 'engineer', 'medic', 'operative', 'phantom'] },
     {
       t: 'obj', when: flag('factory_destroyed'), obj: {
-        kind: 'reach', at: at(320, -10), point: 'forge', radius: 24, label: 'Cross the ash fields to the furnace',
+        kind: 'reach', at: at(320, -10), point: 'forge', radius: 24, label: 'Cross the ash fields to the furnace', bonus: { label: 'Lose under 30 health', kind: 'unhurt', n: 30, reward: 'supply' },
         trickle: tr(4.5, 2, 8, { normal: 2, fast: 2, splitter: 1, ranged: 1 }, { from: 'ahead', dist: [50, 85] }),
       },
     },
     {
       t: 'obj', when: { not: flag('factory_destroyed') }, obj: {
-        kind: 'reach', at: at(320, -10), point: 'forge', radius: 24, label: 'Cross the ash fields to the furnace',
+        kind: 'reach', at: at(320, -10), point: 'forge', radius: 24, label: 'Cross the ash fields to the furnace', bonus: { label: 'Lose under 30 health', kind: 'unhurt', n: 30, reward: 'supply' },
         trickle: tr(4, 2, 9, { normal: 2, fast: 2, splitter: 1, ranged: 1, tank: 1 }, { from: 'ahead', dist: [50, 85] }),
       },
     },
@@ -844,7 +859,7 @@ const ch5: Chapter = {
     { t: 'radio', lines: [L(['engineer', 'pyro', 'ranger', 'heavy', 'scout', 'medic', 'operative', 'phantom'], 'Crate off the old forge crane — rapid-fire kit. Use it on the big one.')] },
     {
       t: 'obj', obj: {
-        kind: 'boss', label: 'Destroy the Smelter',
+        kind: 'boss', label: 'Destroy the Smelter', bonus: { label: 'Nobody goes down', kind: 'nodowns' },
         boss: boss({
           kind: 'boss', hp: 1.15, name: 'THE SMELTER', tag: 'FORGE WARDEN · OVERLORD',
           blurb: 'The furnace’s foreman. Every robot in the Wasteland was poured by its hands.',
@@ -896,13 +911,13 @@ const ch5: Chapter = {
     { t: 'checkpoint', label: 'Run', at: 'forge' },
     {
       t: 'obj', when: flag('cinder_sacrifice'), obj: {
-        kind: 'escape', at: from('forge', 470, 180), seconds: 75, radius: 30, label: 'Get clear of the furnace',
+        kind: 'escape', at: from('forge', 470, 180), seconds: 75, radius: 30, label: 'Get clear of the furnace', bonus: { label: 'Clear inside 50 s', kind: 'fast', n: 50 },
         trickle: tr(4, 2, 6, { fast: 3 }, { from: 'ahead' }),
       },
     },
     {
       t: 'obj', when: { not: flag('cinder_sacrifice') }, obj: {
-        kind: 'escape', at: from('forge', 470, 180), seconds: 50, radius: 30, label: 'Get clear before the furnace blows',
+        kind: 'escape', at: from('forge', 470, 180), seconds: 50, radius: 30, label: 'Get clear before the furnace blows', bonus: { label: 'Clear inside 35 s', kind: 'fast', n: 35 },
         trickle: tr(3.5, 2, 8, { fast: 3, normal: 1 }, { from: 'ahead' }),
       },
     },
@@ -950,6 +965,8 @@ const ch6: Chapter = {
     [L(['engineer', 'heavy', 'scout'], 'Four hundred kilometres for one weather station. Next time we steal a warmer car.')],
     [M('grim', L('phantom', 'Thirty-one days I ran across this ice. I counted every one. Counting was the only thing that was still mine.', present('phantom'))), M('calm', L(['medic', 'ranger', 'scout', 'heavy', 'engineer'], 'You don’t have to count alone any more.'))],
     [L('medic', 'Cold slows the heart. Out here that’s almost a mercy — the masts hear less of us.', present('medic')), L(['heavy', 'scout', 'engineer', 'ranger'], 'Remind me to be cold more often.')],
+    [L(['medic', 'ranger', 'engineer'], 'The whiteout eats sound. If you can hear a robot, it’s already too close.')],
+    [L(['operative', 'scout', 'heavy'], 'The charged ones glow green right through the snow.'), L(['pyro', 'medic', 'ranger', 'engineer'], 'Good. Easier to find. Easier to burn.')],
   ],
   beats: [
     { t: 'weather', state: 'storm' },
@@ -974,7 +991,7 @@ const ch6: Chapter = {
     { t: 'radio', when: teamTwo(), lines: [M('alarmed', T(TEAM, 'Is that you out there? We’re inside the outer door — they’ve had us pinned for thirty hours!'))] },
     {
       t: 'obj', when: teamTwo(), obj: {
-        kind: 'assault', label: 'Break the siege on the second team', gap: 4, waves: [
+        kind: 'assault', label: 'Break the siege on the second team', bonus: { label: 'Nobody goes down', kind: 'nodowns', reward: 'supply' }, gap: 4, waves: [
           { count: 7, mix: { leaper: 2, fast: 2, normal: 1 } },
           { count: 9, mix: { leaper: 2, fast: 2, normal: 2, bulwark: 1 } },
         ],
@@ -995,7 +1012,7 @@ const ch6: Chapter = {
     { t: 'supply' },
     {
       t: 'obj', obj: {
-        kind: 'collect', label: 'Recover the Station Nine logs', item: 'log',
+        kind: 'collect', label: 'Recover the Station Nine logs', bonus: { label: 'Every log inside 80 s', kind: 'fast', n: 80, reward: 'health' }, item: 'log',
         items: [from('nine', 80, 30), from('nine', 95, 150), from('nine', 85, -100)],
         trickle: tr(6, 2, 6, { leaper: 1, fast: 2, normal: 1 }),
       },
@@ -1013,14 +1030,14 @@ const ch6: Chapter = {
     { t: 'radio', lines: [L(['phantom', 'engineer', 'ranger', 'scout'], 'ARK’s own hacking deck. They used it to see if a target would turn on its friends. Let’s turn it around.')] },
     {
       t: 'obj', obj: {
-        kind: 'hold', at: pt('nine'), radius: 20, seconds: 60, label: 'Hold the station door',
+        kind: 'hold', at: pt('nine'), radius: 20, seconds: 60, label: 'Hold the station door', bonus: { label: 'Lose under 45 health', kind: 'unhurt', n: 45 },
         trickle: tr(3.5, 2, 10, { leaper: 2, fast: 2, normal: 2, bulwark: 1 }),
       },
     },
     { t: 'checkpoint', label: 'Station door', at: 'nine' },
     {
       t: 'obj', obj: {
-        kind: 'boss', label: 'Destroy Whiteout',
+        kind: 'boss', label: 'Destroy Whiteout', bonus: { label: 'Kill it inside 90 s', kind: 'fast', n: 90 },
         boss: boss({
           kind: 'revenant', hp: 1.6, name: 'WHITEOUT', tag: 'STATION NINE HUNTER · REVENANT',
           blurb: 'The prototype hunter, built from Subject W’s data. It hunts by sound in the storm.',
@@ -1094,6 +1111,7 @@ const ch7: Chapter = {
   ],
   intel: [
     { id: 'array', title: 'The singing array', text: 'ARK’s ground array in the ruins. It conducted the masts like a choir, and its key opens the door to the Prime Uplink.' },
+    { id: 'test_phases', title: 'Test phases', text: 'ARK runs the war in phases. Each new phase sends more units, sooner, and charges more of them at the masts. It announces every one, as if it wants to be graded too.' },
   ],
   chatter: [
     [L(['scout', 'engineer', 'medic'], 'Hear that hum? The stones are singing to the satellite.'), L(['ranger', 'heavy', 'phantom', 'operative'], 'Then we teach them a new song.')],
@@ -1101,6 +1119,8 @@ const ch7: Chapter = {
     [L(['heavy', 'engineer', 'scout'], 'Everyone who’s left, in one place again.'), L(['ranger', 'medic', 'phantom', 'operative'], 'Don’t get used to it.')],
     [M('happy', L('heavy', 'Everyone back in one place. I wrote new jokes for the occasion.', present('heavy'))), M('happy', L(['scout', 'medic', 'engineer', 'ranger', 'phantom'], 'Please don’t.')), M('happy', L('heavy', 'Too late. I’ve been saving them for weeks.', present('heavy')))],
     [L('ranger', 'Two teams, and we all found our way back to the same fire. I didn’t think I’d see that again.', present('ranger')), L(['medic', 'scout', 'heavy', 'engineer', 'phantom', 'operative'], 'You’ll see it again. That’s an order from the rest of us.')],
+    [L(['scout', 'medic', 'pyro'], 'The choir’s louder every hour. Like it’s calling them in.'), L(['operative', 'engineer', 'ranger', 'heavy'], 'It is. Every mast for a hundred klicks is listening to it.')],
+    [L(['heavy', 'ranger', 'medic'], 'Phase three, it said. More units, less waiting. It wasn’t bluffing.'), L(['engineer', 'scout', 'pyro', 'operative'], 'Neither are we.')],
   ],
   beats: [
     { t: 'weather', state: 'overcast' },
@@ -1167,7 +1187,7 @@ const ch7: Chapter = {
     },
     {
       t: 'obj', obj: {
-        kind: 'assault', label: 'Silence the choir', gap: 5, waves: [
+        kind: 'assault', label: 'Silence the choir', bonus: { label: 'Nobody goes down', kind: 'nodowns', reward: 'supply' }, gap: 5, waves: [
           { count: 6, mix: { howler: 2, normal: 2, bulwark: 1 } },
           { count: 7, mix: { howler: 2, fast: 2, splitter: 1 } },
           { count: 8, mix: { howler: 2, normal: 2, ranged: 2 } },
@@ -1176,20 +1196,20 @@ const ch7: Chapter = {
     },
     {
       t: 'obj', when: { all: [present('operative'), { flag: 'trust_sable', min: 1 }] }, obj: {
-        kind: 'interact', at: pt('array'), seconds: 30, label: 'Decode the array key',
+        kind: 'interact', at: pt('array'), seconds: 30, label: 'Decode the array key', bonus: { label: 'Lock 3 splice syncs', kind: 'sync', n: 3 },
         prompt: 'Hold {interact} to decode', trickle: tr(3.5, 2, 10, { normal: 2, fast: 2, howler: 1, ranged: 1, splitter: 1 }),
       },
     },
     {
       t: 'obj', when: { not: { all: [present('operative'), { flag: 'trust_sable', min: 1 }] } }, obj: {
-        kind: 'interact', at: pt('array'), seconds: 60, label: 'Decode the array key',
+        kind: 'interact', at: pt('array'), seconds: 60, label: 'Decode the array key', bonus: { label: 'Lock 3 splice syncs', kind: 'sync', n: 3 },
         prompt: 'Hold {interact} to decode', trickle: tr(3.5, 2, 10, { normal: 2, fast: 2, howler: 1, ranged: 1, splitter: 1 }),
       },
     },
     { t: 'checkpoint', label: 'Key decoded', at: 'array' },
     {
       t: 'obj', obj: {
-        kind: 'boss', label: 'Destroy the Choir',
+        kind: 'boss', label: 'Destroy the Choir', bonus: { label: 'Lose under 60 health', kind: 'unhurt', n: 60 },
         boss: boss({
           kind: 'boss', count: 2, hp: 0.9, name: 'THE CHOIR', tag: 'ARRAY WARDENS · TWIN OVERLORDS',
           blurb: 'Two Overlords tuned to the array’s song. Kill the Howlers that shield them.',
@@ -1249,6 +1269,8 @@ const ch8: Chapter = {
     [L(['medic', 'engineer', 'ranger'], 'Check your ammo. Drink. Breathe. Then go again.')],
     [L('medic', 'There’s a girl in the east bunker drawing all of us. She gave me a crown. I didn’t have the heart to correct her.', present('medic')), L(['heavy', 'scout', 'engineer', 'ranger', 'phantom', 'operative'], 'Keep the crown. You’ve earned it.')],
     [M('relieved', L('heavy', 'Last time I stood on these walls, I stood on them alone. This is better. Louder, but better.', present('heavy'))), M('happy', L(['ranger', 'engineer', 'scout', 'medic', 'phantom', 'operative'], 'Louder is how we like it.'))],
+    [L(['ranger', 'heavy', 'engineer'], 'They’re not trickling in any more. They come in waves, and every wave is bigger.'), L(['medic', 'scout', 'pyro', 'operative'], 'ARK’s stopped testing. Now it’s trying.')],
+    [L(['heavy', 'pyro', 'ranger'], 'Last time we were here, we were running. This time we hold.')],
   ],
   beats: [
     { t: 'weather', state: 'drizzle' },
@@ -1271,7 +1293,7 @@ const ch8: Chapter = {
     },
     {
       t: 'obj', obj: {
-        kind: 'hold', at: at(90, 0), point: 'north', radius: 20, seconds: 50, label: 'Hold the north road',
+        kind: 'hold', at: at(90, 0), point: 'north', radius: 20, seconds: 50, label: 'Hold the north road', bonus: { label: 'Nobody goes down', kind: 'nodowns', reward: 'supply' },
         trickle: tr(3.5, 2, 9, { normal: 2, fast: 2, bulwark: 1, ranged: 1 }, { from: 'ahead' }),
       },
     },
@@ -1285,7 +1307,7 @@ const ch8: Chapter = {
     },
     {
       t: 'obj', obj: {
-        kind: 'hold', at: pt('motorpool'), radius: 24, seconds: 45, label: 'Hold the motor pool',
+        kind: 'hold', at: pt('motorpool'), radius: 24, seconds: 45, label: 'Hold the motor pool', bonus: { label: 'Lose under 40 health', kind: 'unhurt', n: 40, reward: 'health' },
         trickle: tr(3, 3, 10, { normal: 2, tank: 1, splitter: 1, fast: 2 }),
       },
     },
@@ -1300,7 +1322,7 @@ const ch8: Chapter = {
     { t: 'radio', lines: [L(['heavy', 'scout', 'engineer'], 'Supply crate off the roof — grab it before the east wall goes!')] },
     {
       t: 'obj', obj: {
-        kind: 'assault', label: 'Break the assault on the east wall', gap: 4, waves: [
+        kind: 'assault', label: 'Break the assault on the east wall', bonus: { label: 'Kill a charged robot', kind: 'charged', n: 1, reward: 'rapid_fire' }, gap: 4, waves: [
           { count: 12, mix: { normal: 3, howler: 1, bulwark: 1, ranged: 1 } },
           { count: 14, mix: { fast: 2, splitter: 1, leaper: 1, normal: 2 } },
         ],
@@ -1310,7 +1332,7 @@ const ch8: Chapter = {
     { t: 'radio', when: { not: flag('factory_destroyed') }, lines: [L('ark', 'GREYLINE OUTPUT REACTIVATED. BASTION MARK TWO, DEPLOY.'), L(ANY, 'That’s the factory we left running. It built something new.')] },
     {
       t: 'obj', when: { not: flag('factory_destroyed') }, obj: {
-        kind: 'boss', label: 'Destroy Bastion Mk II',
+        kind: 'boss', label: 'Destroy Bastion Mk II', bonus: { label: 'Kill it inside 90 s', kind: 'fast', n: 90 },
         boss: boss({
           kind: 'tank', crowned: true, hp: 2.0, name: 'BASTION MK II', tag: 'FACTORY WARDEN · CROWNED',
           blurb: 'Fort Greyline’s factory never stopped. This is what it learned to build.',
@@ -1322,7 +1344,7 @@ const ch8: Chapter = {
     },
     {
       t: 'obj', when: flag('factory_destroyed'), obj: {
-        kind: 'boss', label: 'Destroy the Hollow King',
+        kind: 'boss', label: 'Destroy the Hollow King', bonus: { label: 'Kill it inside 90 s', kind: 'fast', n: 90 },
         boss: boss({
           kind: 'boss', hp: 1.1, name: 'THE HOLLOW KING', tag: 'IMPROVISED COMMANDER · OVERLORD',
           blurb: 'With the factory gone, ARK stitched a commander together from the wreckage you left. It leads from the front.',
@@ -1395,6 +1417,8 @@ const ch9: Chapter = {
     [L(['medic', 'ranger', 'engineer'], 'Keep your light off unless you mean to use it. Out here a light is an invitation.')],
     [L('operative', 'I buried that cache years ago and told myself it was insurance. It was cowardice.', present('operative')), L(['medic', 'ranger', 'phantom', 'scout', 'heavy', 'engineer'], 'You came back to dig it up. That’s the part that counts.')],
     [L('ranger', 'I carved my name in that tower the summer I joined. Six winters on, the saplings have nearly covered it.', present('ranger')), L(['scout', 'engineer', 'medic', 'heavy', 'phantom', 'operative'], 'Then we carve it again when this is over. Deeper.')],
+    [L(['operative', 'scout', 'medic'], 'Night hunters read heat, not light. Stay low and keep moving.')],
+    [L(['engineer', 'ranger', 'heavy'], 'A turned robot fights for us until something kills it. Make every spike count.'), L(['pyro', 'medic', 'scout', 'operative'], 'Point it at the biggest one.')],
   ],
   beats: [
     { t: 'weather', state: 'mist' },
@@ -1417,7 +1441,7 @@ const ch9: Chapter = {
     { t: 'radio', lines: [L(['phantom', 'scout', 'ranger'], 'Something is moving in the canopy. Gold shields. They hunt in pairs.')] },
     {
       t: 'obj', obj: {
-        kind: 'reach', at: { k: 'site', d: 140, b: 30 }, point: 'cache2', radius: 16, label: 'Scavenge the cache in the dark',
+        kind: 'reach', at: { k: 'site', d: 140, b: 30 }, point: 'cache2', radius: 16, label: 'Scavenge the cache in the dark', bonus: { label: 'Lose under 30 health', kind: 'unhurt', n: 30 },
         trickle: tr(6, 2, 6, { fast: 2, leaper: 2 }),
       },
     },
@@ -1452,7 +1476,7 @@ const ch9: Chapter = {
     },
     {
       t: 'obj', obj: {
-        kind: 'interact', at: pt('tower'), point: 'towerbox', seconds: 30, label: '{operative?Open your old cache|Open SABLE’s cache}',
+        kind: 'interact', at: pt('tower'), point: 'towerbox', seconds: 30, label: '{operative?Open your old cache|Open SABLE’s cache}', bonus: { label: 'Lock 2 splice syncs', kind: 'sync', n: 2 },
         prompt: 'Hold {interact} to crack the cache', trickle: tr(3.5, 2, 9, { leaper: 2, fast: 2, howler: 1 }),
       },
     },
@@ -1465,7 +1489,7 @@ const ch9: Chapter = {
     },
     {
       t: 'obj', obj: {
-        kind: 'boss', label: 'Kill the Nightjars',
+        kind: 'boss', label: 'Kill the Nightjars', bonus: { label: 'Nobody goes down', kind: 'nodowns' },
         boss: boss({
           kind: 'revenant', count: 2, hp: 1.35, name: 'THE NIGHTJARS', tag: 'NIGHT HUNTERS · TWIN REVENANT',
           blurb: 'Two gold-shielded hunters that only come out after dark. Decoys and explosives open them up.',
@@ -1505,7 +1529,7 @@ const ch9: Chapter = {
     { t: 'radio', lines: [L(CMD, 'Every mast in this forest just lit up. Out of the trees before the pack closes — go!')] },
     {
       t: 'obj', obj: {
-        kind: 'escape', at: from('tower', 320, 160), point: 'treeline', seconds: 75, radius: 26, label: 'Escape the forest before the hunters close in',
+        kind: 'escape', at: from('tower', 320, 160), point: 'treeline', seconds: 75, radius: 26, label: 'Escape the forest before the hunters close in', bonus: { label: 'Out inside 55 s', kind: 'fast', n: 55 },
         trickle: tr(4.2, 2, 7, { fast: 2, leaper: 2, normal: 1 }, { from: 'behind' }),
       },
     },
@@ -1540,7 +1564,11 @@ const ch10: Chapter = {
     [L(['engineer', 'heavy', 'operative'], 'If the Mule dies out here, we walk. Nobody wants to walk.')],
     [L('scout', 'My family ran convoys through this canyon before the war. I could find the old road with my eyes shut.', present('scout')), L(['engineer', 'ranger', 'heavy', 'medic', 'phantom', 'operative'], 'Good. The storm is shutting them for you.')],
     [M('happy', L('engineer', 'If we live through this, she gets a proper paint job. Green. Greenline green.', present('engineer'))), L(['heavy', 'scout', 'ranger', 'medic', 'phantom', 'operative'], 'And if we don’t?'), M('grim', L('engineer', 'Then she goes out in sandblasted primer, with dignity.', present('engineer')))],
+    [L(['engineer', 'ranger', 'heavy'], 'Same convoy road we took through the canyon. It runs right along the Spine.'), L(['pyro', 'medic', 'operative', 'phantom'], 'Then ARK has had years to watch it.'), L(['engineer', 'ranger', 'heavy'], 'Then we drive it faster than it can look.')],
+    [L(['operative', 'medic', 'scout'], 'More and more of what they send comes in charged. The Spine is pouring bandwidth into them.')],
   ],
+  // The canyon convoy road, skirting each spire's field (≥ 85 from every mast).
+  road: { pts: [[-45, 9], [0, 9], [120, 0], [293, -23], [450, -50], [602, -65], [770, -8], [931, 46], [1000, 56]], color: 0x5e4330, wet: 0.35 },
   beats: [
     { t: 'weather', state: 'storm' },
     {
@@ -1562,7 +1590,7 @@ const ch10: Chapter = {
     { t: 'radio', lines: [L(['operative', 'engineer', 'scout'], 'Same as the hub: park outside the field, find the feed junction, cut it from there. Nobody goes under a mast.')] },
     {
       t: 'obj', obj: {
-        kind: 'drive', at: { k: 'spireEdge', id: 'mast1' }, point: 'spine1', radius: 22, label: 'Drive to the first relay spire',
+        kind: 'drive', at: at(294, -4.5), point: 'spine1', radius: 22, label: 'Drive to the first relay spire', bonus: { label: 'Run down 3 robots', kind: 'rams', n: 3, reward: 'rapid_fire' },
         trickle: tr(4, 2, 8, { fast: 3, ranged: 1, leaper: 1 }, { from: 'ahead', dist: [70, 105] }),
       },
     },
@@ -1582,13 +1610,13 @@ const ch10: Chapter = {
     },
     {
       t: 'obj', obj: {
-        kind: 'drive', at: { k: 'spireEdge', id: 'mast2' }, point: 'spine2', radius: 22, label: 'Drive to the second relay spire',
+        kind: 'drive', at: at(606, -6.2), point: 'spine2', radius: 22, label: 'Drive to the second relay spire',
         trickle: tr(4, 2, 8, { fast: 3, normal: 1, tank: 1 }, { from: 'ahead', dist: [70, 105] }),
       },
     },
     {
       t: 'obj', obj: {
-        kind: 'interact', at: { k: 'spire', id: 'mast2' }, seconds: 18, label: 'Cut the second spire’s feed line',
+        kind: 'interact', at: { k: 'spire', id: 'mast2' }, seconds: 18, label: 'Cut the second spire’s feed line', bonus: { label: 'Lock a splice sync', kind: 'sync', n: 1 },
         prompt: 'Hold {interact} to cut the feed', trickle: tr(3.5, 2, 9, { normal: 2, leaper: 1, bulwark: 1 }),
       },
     },
@@ -1630,13 +1658,13 @@ const ch10: Chapter = {
     { t: 'checkpoint', label: 'The convoy' },
     {
       t: 'obj', obj: {
-        kind: 'drive', at: { k: 'spireEdge', id: 'mast3' }, point: 'spine3', radius: 22, label: 'Drive to the last relay spire',
+        kind: 'drive', at: at(932, 2.8), point: 'spine3', radius: 22, label: 'Drive to the last relay spire', bonus: { label: 'Run down 4 robots', kind: 'rams', n: 4, reward: 'health' },
         trickle: tr(3.5, 3, 9, { fast: 3, ranged: 1, splitter: 1 }, { from: 'ahead', dist: [70, 105] }),
       },
     },
     {
       t: 'obj', obj: {
-        kind: 'interact', at: { k: 'spire', id: 'mast3' }, seconds: 22, label: 'Cut the last spire’s feed line',
+        kind: 'interact', at: { k: 'spire', id: 'mast3' }, seconds: 22, label: 'Cut the last spire’s feed line', bonus: { label: 'Lock 2 splice syncs', kind: 'sync', n: 2 },
         prompt: 'Hold {interact} to cut the feed', trickle: tr(3.2, 2, 10, { normal: 2, fast: 2, howler: 1, ranged: 1 }),
       },
     },
@@ -1645,7 +1673,7 @@ const ch10: Chapter = {
     { t: 'checkpoint', label: 'Spine down', at: 'spine3' },
     {
       t: 'obj', obj: {
-        kind: 'boss', label: 'Destroy the Dune Sovereign',
+        kind: 'boss', label: 'Destroy the Dune Sovereign', bonus: { label: 'Kill 2 charged robots', kind: 'charged', n: 2 },
         boss: boss({
           kind: 'boss', hp: 1.6, name: 'DUNE SOVEREIGN', tag: 'SPINE WARDEN · OVERLORD',
           blurb: 'The spine’s last guardian, armoured in fused glass. The null wave is fouling your aim — make every shot count.',
@@ -1699,6 +1727,8 @@ const ch11: Chapter = {
     [M('calm', L(['medic', 'heavy', 'ranger'], 'Whatever we find down here, we walk out of it together.'))],
     [L('phantom', 'If I meet myself down here, don’t wait for me to work out which one is real. Watch which one flinches.', present('phantom')), L(['medic', 'ranger', 'scout', 'heavy', 'engineer', 'operative'], 'We’ll know. You’re the one who keeps coming back for us.')],
     [M('grim', L('medic', 'When this is over, I’m going to read the list one last time. Out loud. Then I’m going to put it down.', present('medic'))), M('calm', L(['heavy', 'ranger', 'scout', 'engineer', 'phantom', 'operative'], 'We’ll be there when you do.'))],
+    [L(['operative', 'engineer', 'medic'], 'It grades every fight. Flawless, degraded, squad loss. It’s trying to work out what we are.'), L(['heavy', 'pyro', 'ranger', 'scout'], 'Let it keep guessing.')],
+    [L(['medic', 'ranger', 'heavy'], 'The cold slows them too. Their joints seize before ours do.')],
   ],
   beats: [
     { t: 'weather', state: 'clear' },
@@ -1733,14 +1763,14 @@ const ch11: Chapter = {
     },
     {
       t: 'obj', obj: {
-        kind: 'hack', count: 3, label: 'Turn 3 hunters with the Subverter',
+        kind: 'hack', count: 3, label: 'Turn 3 hunters with the Subverter', bonus: { label: 'Lose under 40 health', kind: 'unhurt', n: 40, reward: 'supply' },
         trickle: tr(4, 2, 8, { normal: 2, fast: 2, leaper: 1 }),
       },
     },
     { t: 'weather', state: 'storm' },
     {
       t: 'obj', obj: {
-        kind: 'collect', label: 'Recover ARK’s memory shards', item: 'memory shard',
+        kind: 'collect', label: 'Recover ARK’s memory shards', bonus: { label: 'Every shard inside 70 s', kind: 'fast', n: 70, reward: 'health' }, item: 'memory shard',
         items: [from('cradle', 85, 20), from('cradle', 100, 140), from('cradle', 90, -110)],
         trickle: tr(5, 2, 7, { leaper: 2, fast: 1, splitter: 1 }),
       },
@@ -1762,7 +1792,7 @@ const ch11: Chapter = {
     },
     {
       t: 'obj', obj: {
-        kind: 'boss', label: 'Stop ECHO',
+        kind: 'boss', label: 'Stop ECHO', bonus: { label: 'Nobody goes down', kind: 'nodowns' },
         boss: boss({
           kind: 'revenant', hp: 2.4, name: 'ECHO', tag: 'SUBJECT W, REPLAYED · REVENANT',
           blurb: 'ARK’s perfect copy of the first live target. It knows every move {phantom?you|WREN} ever made — catch it off-guard.',
@@ -1811,7 +1841,7 @@ const ch11: Chapter = {
     { t: 'radio', lines: [L(CMD, 'The Cradle is coming apart under us. Up and out — now!')] },
     {
       t: 'obj', obj: {
-        kind: 'escape', at: from('cradle', 300, 180), point: 'icefield', seconds: 70, radius: 26, label: 'Escape the Cradle before the ice gives way',
+        kind: 'escape', at: from('cradle', 300, 180), point: 'icefield', seconds: 70, radius: 26, label: 'Escape the Cradle before the ice gives way', bonus: { label: 'Out inside 50 s', kind: 'fast', n: 50 },
         trickle: tr(4.2, 2, 7, { leaper: 2, fast: 2, normal: 1 }, { from: 'behind' }),
       },
     },
@@ -1869,6 +1899,7 @@ const ch12: Chapter = {
     [L('ranger', 'Six winters ago I swore nobody gets left in the trees. Whatever happens at the uplink, that still stands.', present('ranger')), L(['medic', 'heavy', 'scout', 'engineer', 'phantom', 'operative'], 'It stands. We’ll see to it.')],
     [L('pyro', 'I keep thinking about that lemon tree. If the forest grows back, I’m planting one in the Wasteland.', present('pyro')), L(['scout', 'medic', 'heavy', 'engineer', 'ranger', 'phantom', 'operative'], 'We’ll carry the water.')],
     [M('happy', L('scout', 'When this is over I’m running the long trail again. Slowly. Just to look at the trees.', present('scout'))), M('happy', L(['heavy', 'engineer', 'medic', 'ranger', 'phantom', 'operative'], 'Slowly? You?')), M('happy', L('scout', 'Fine. Medium.', present('scout')))],
+    [L(['ranger', 'heavy', 'medic'], 'Phase five. Everything it has, it said.'), L(['scout', 'pyro', 'engineer', 'operative'], 'Then this is everything we have.')],
   ],
   beats: [
     { t: 'weather', state: 'mist' },
@@ -1895,7 +1926,7 @@ const ch12: Chapter = {
     },
     {
       t: 'obj', obj: {
-        kind: 'reach', at: at(360, 0), point: 'uplink', radius: 26, label: 'Run the gauntlet to the Prime Uplink',
+        kind: 'reach', at: at(360, 0), point: 'uplink', radius: 26, label: 'Run the gauntlet to the Prime Uplink', bonus: { label: 'Kill 2 charged robots', kind: 'charged', n: 2, reward: 'supply' },
         trickle: tr(3.5, 3, 10, { normal: 2, fast: 3, tank: 1, ranged: 1, leaper: 1 }, { from: 'ahead', dist: [45, 85] }),
       },
     },
@@ -1923,7 +1954,7 @@ const ch12: Chapter = {
     { t: 'checkpoint', label: 'Pylons cut', at: 'uplink' },
     {
       t: 'obj', when: flag('factory_destroyed'), obj: {
-        kind: 'boss', label: 'Destroy the ARK Avatar',
+        kind: 'boss', label: 'Destroy the ARK Avatar', bonus: { label: 'Lose under 80 health', kind: 'unhurt', n: 80 },
         boss: boss({
           kind: 'boss', hp: 2.2, name: 'ARK AVATAR', tag: 'THE SIGNAL GIVEN FORM · PRIME OVERLORD',
           blurb: 'Everything ARK has learned from you, poured into one body.',
@@ -1935,7 +1966,7 @@ const ch12: Chapter = {
     },
     {
       t: 'obj', when: { not: flag('factory_destroyed') }, obj: {
-        kind: 'boss', label: 'Destroy the ARK Avatar',
+        kind: 'boss', label: 'Destroy the ARK Avatar', bonus: { label: 'Lose under 80 health', kind: 'unhurt', n: 80 },
         boss: boss({
           kind: 'boss', hp: 2.6, name: 'ARK AVATAR', tag: 'THE SIGNAL GIVEN FORM · PRIME OVERLORD',
           blurb: 'Everything ARK has learned from you, poured into one body — and Greyline is still sending it help.',

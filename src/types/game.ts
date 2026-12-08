@@ -311,6 +311,10 @@ export interface Enemy {
   isMiniBoss?: boolean;
   /** Story mode: a named story boss / elite (shown on the boss bar). */
   storyName?: string;
+  /** Story mode: × this robot's damage (the campaign's escalation when it spawned). */
+  storyDmg?: number;
+  /** Story mode: arrived relay-charged (pre-soaked irradiation shell, +30% plating). */
+  storyCharged?: boolean;
   // The mini-boss's 3D crown group (gold band + spikes + jewel, session-shared
   // geometry/materials) — referenced so the enemy loop can spin/bob it.
   crown?: THREE.Object3D;

@@ -184,6 +184,26 @@ const doorShut: Gen = (ctx, sr) => {
 
 const tick: Gen =(ctx, sr) => render(ctx, sr, 0.05, (t) => Math.sin(2 * Math.PI * 1900 * t) * Math.exp(-t * 90), 0.4);
 
+/** A splice's signal spike: a buzzy rising warble — "now!". */
+const spike: Gen = (ctx, sr) => render(ctx, sr, 0.32, (t) => {
+  const f = 700 + t * 2600;
+  const warble = Math.sin(2 * Math.PI * f * t + Math.sin(2 * Math.PI * 38 * t) * 2.2);
+  const buzz = Math.sign(Math.sin(2 * Math.PI * (f * 0.5) * t)) * 0.18;
+  return (warble * 0.7 + buzz) * Math.min(1, t * 60) * Math.exp(-t * 7);
+}, 0.55);
+
+/** A sync landed: an electrical snap, then a clean locked two-tone. */
+const syncLock: Gen = (ctx, sr) => {
+  let lp = 0;
+  return render(ctx, sr, 0.42, (t) => {
+    lp += ((Math.random() * 2 - 1) - lp) * 0.55;
+    const snap = lp * Math.exp(-t * 70) * 0.9;
+    const a = Math.sin(2 * Math.PI * 1174.66 * t) * Math.exp(-t * 9) * (t < 0.07 ? 1 : 0.35);
+    const b = t > 0.07 ? Math.sin(2 * Math.PI * 1567.98 * (t - 0.07)) * Math.exp(-(t - 0.07) * 8) : 0;
+    return snap + a * 0.5 + b * 0.55;
+  }, 0.6);
+};
+
 let registered = false;
 /** Register the bank once per page. */
 export function registerStorySounds(): void {
@@ -204,10 +224,14 @@ export function registerStorySounds(): void {
   soundManager.registerSynth('story_complete', chime([523.25, 659.25, 783.99], 0.1, 0.9));
   soundManager.registerSynth('story_choice', choicePulse);
   soundManager.registerSynth('story_tick', tick);
+  soundManager.registerSynth('story_spike', spike);
+  soundManager.registerSynth('story_sync', syncLock);
+  soundManager.registerSynth('story_bonus', chime([783.99, 987.77, 1174.66, 1567.98], 0.075, 0.85));
 }
 
 /** Every story sound, for SoundManager.prepare() behind the loader. */
 export const STORY_SOUNDS = [
   'jeep_engine', 'jeep_start', 'jeep_impact', 'jeep_horn', 'jeep_door_open', 'jeep_door_shut', 'radio_in', 'story_ark',
   'radio_hiss', 'radio_out', 'story_title', 'story_objective', 'story_complete', 'story_choice', 'story_tick',
+  'story_spike', 'story_sync', 'story_bonus',
 ];

@@ -6,7 +6,7 @@
  * the ending, every Warden's fate, and the Survival unlock.
  */
 import { m } from 'motion/react';
-import { ArrowRight, Award, FileText, Home, Skull, Timer, Users } from 'lucide-react';
+import { ArrowRight, Award, FileText, Home, Radio, Skull, Star, Timer, Users } from 'lucide-react';
 import type { ClassId } from '../../utils/CharacterModels';
 import { CLASS_IDS } from '../../utils/CharacterModels';
 import { CAST } from '../../story/storyCast';
@@ -35,7 +35,17 @@ export interface ChapterEndInfo {
   guest: boolean;
   /** Epilogue: what each Warden did, when the story gave them something specific. */
   fates?: Partial<Record<ClassId, string>>;
+  /**
+   * ARK's field report: its verdict on each objective of this attempt and
+   * the bonus challenges met or missed. `tone` colours the verdict.
+   */
+  report?: { label: string; verdict: { text: string; tone: 'good' | 'mid' | 'bad' } | null; bonus: { label: string; done: boolean } | null }[];
+  /** The escalation phase ARK ended the chapter on (1 … 5) and the difficulty it scaled from. */
+  tier?: number;
+  difficulty?: string;
 }
+
+const TONE: Record<'good' | 'mid' | 'bad', string> = { good: '#5cff9c', mid: '#e7efe9', bad: '#ff8a8a' };
 
 const SHAPE = '14px 3.5px';
 const RARITY: Record<string, string> = { common: '#9ca3af', rare: '#38bdf8', epic: '#c084fc', legendary: '#fbbf24' };
@@ -146,6 +156,43 @@ export default function StoryChapterEnd({ info, onContinue, onMenu }: { info: Ch
                 </div>
               ))}
             </div>
+
+            {/* ARK's field report — its verdict on each fight + the bonus challenges */}
+            {info.report && info.report.length > 0 && (() => {
+              const bonuses = info.report.filter((r) => r.bonus);
+              const met = bonuses.filter((r) => r.bonus!.done).length;
+              return (
+                <div className="p-4" style={{ borderRadius: SHAPE, background: 'rgba(255,77,94,0.05)', border: '1px solid rgba(255,77,94,0.22)' }}>
+                  <p className="hud-label flex items-center justify-between gap-2" style={{ fontSize: 9, color: '#ff4d5e' }}>
+                    <span className="flex items-center gap-1.5"><Radio className="h-3 w-3" strokeWidth={2.4} /> ARK:// Field report</span>
+                    {info.tier ? <span style={{ color: 'rgba(255,255,255,0.45)' }}>Phase {info.tier}{info.difficulty ? ` · ${info.difficulty}` : ''}</span> : null}
+                  </p>
+                  <ul className="mt-2 space-y-1">
+                    {info.report.map((r, k) => (
+                      <li key={k} className="flex items-start justify-between gap-3 text-[12.5px] leading-snug">
+                        <span className="min-w-0 text-white/80">
+                          {r.label}
+                          {r.bonus && (
+                            <span className="mt-0.5 flex items-center gap-1 text-[11px]" style={{ color: r.bonus.done ? '#fbbf24' : 'rgba(255,255,255,0.35)' }}>
+                              <Star className="h-2.5 w-2.5 flex-shrink-0" strokeWidth={2.6} fill={r.bonus.done ? '#fbbf24' : 'none'} />
+                              {r.bonus.label}
+                            </span>
+                          )}
+                        </span>
+                        {r.verdict && (
+                          <span className="hud-label flex-shrink-0 pt-0.5" style={{ fontSize: 8.5, color: TONE[r.verdict.tone] }}>{r.verdict.text}</span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                  {bonuses.length > 0 && (
+                    <p className="hud-label mt-2 border-t border-white/10 pt-2" style={{ fontSize: 8.5, color: '#fbbf24' }}>
+                      Bonus challenges · {met} / {bonuses.length}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* What changed */}
             {info.changes.length > 0 && (
